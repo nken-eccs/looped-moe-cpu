@@ -1,44 +1,42 @@
-# 検証方法と結果
+# Validation and benchmarks
 
-**Powered by Neutrino, Fermion Research**
+## Numerical checks
 
-## 推論結果の照合
+On an AMD EPYC 9V74 with GCC 14.2 and `N2_SLOTS=0`, the release build matched all 162 reference vectors produced with the same quantized weights.
 
-配布用の C++ ソースを GCC 14.2 でビルドし、AMD EPYC 9V74 上で、同じ GGUF を使った開発時の参照結果と比較しました。メモリ節約のため照合時は `N2_SLOTS=0` を指定しました。
+| Test | Coverage | Matching vectors |
+| --- | --- | ---: |
+| [Chat](tests/verify.py) | Eight requests covering Japanese, English, code, long prompts and a follow-up. Checks text, stop reasons, tokens and cache reuse. | 133/133 |
+| [Cache](tests/boundary.py) | Nineteen checks on a 1,333-token prompt covering cache boundaries, sliding-window wraparound, decoding and state restoration. | 29/29 |
 
-| テスト | 確認した内容 | 結果 |
-| --- | --- | --- |
-| [verify.py](tests/verify.py) | 日英の質問、コード、長い入力、追質問など 8 件。出力、停止理由、トークン列、履歴の再利用と本体のスコア | 133 ベクトル一致 |
-| [boundary.py](tests/boundary.py) | 1,333 トークンの入力で、キャッシュの境界、窓の折り返し、デコード、状態復元を 19 回照合 | 29 ベクトル一致 |
+Each check compares the SHA-256 of 200,058 FP32 logits against the [chat](tests/reference.jsonl) or [cache](tests/boundary.json) reference. The tests cover these inputs only. They do not measure accuracy against the original server checkpoint. CPU, compiler or math library changes can affect the hashes.
 
-各ベクトルについて語彙全体の 200,058 個の FP32 スコアをバイト列にし、SHA-256 を [通常の参照値](tests/reference.jsonl) と [境界の参照値](tests/boundary.json) に照合します。対象は同じ量子化済み重みでの回帰テストです。元のサーバー向けモデルに対する精度評価や、未検証の入力での一致保証は行っていません。CPU、コンパイラ、数学ライブラリの違いでもハッシュは変わり得ます。
-
-リポジトリのルートで実行してください。初回は [モデルの利用条件](https://huggingface.co/nken1007/looped-moe-cpu-gguf/blob/main/LICENSE) をご確認ください。サーバーを停止してから実行するとメモリを節約できます。
+Read the [model license](https://huggingface.co/nken1007/looped-moe-cpu-gguf/blob/main/LICENSE) before downloading. Stop the server to save memory and run these commands from the repository root.
 
 ```sh
-./run.sh --slots 0 --prompt '日本の首都は？'
+./run.sh --slots 0 --prompt 'What is the capital of Japan?'
 lib=$(./run.sh --build-verifier | tail -n 1)
 models="${XDG_CACHE_HOME:-$HOME/.cache}/looped-moe-cpu/models/60ea92be5326da0be6129c25b06f08b45128a06e"
 N2_SLOTS=0 uv run --no-project --with . python tests/verify.py "$lib" "$models"
 N2_SLOTS=0 uv run --no-project --with . python tests/boundary.py "$lib" "$models"
 ```
 
-## 開発時の速度比較
+## Development benchmarks
 
-以下は公開用パッケージを作る前に、最適化済みの llama.cpp ベースの実装と専用エンジンの開発版を比較した記録です。公開版の速度は利用環境で測定してください。
+These measurements compare an optimized llama.cpp implementation with a development build of Looped MoE CPU before release packaging. Both used the same Neutrino-2 main and draft weights on an AMD EPYC 9V74 with 4 vCPUs, 16 GiB RAM, 4 threads and 35 cache slots.
 
-AMD EPYC 9V74、4 vCPU、メモリ 16 GiB、4 スレッド、キャッシュ 35 スロットで、同じ本体と先読みモデルを使用しました。日本語の 3 問を 1 周ウォームアップ後、各 3 回、最大 24 トークンで逐次出力し、ローカル HTTP クライアントで計測しました。9 件とも生成テキストと停止理由が一致しました。
+After one warm-up pass, a local HTTP client streamed three Japanese prompts three times each, with a 24-token output limit. All nine responses matched in text and stop reason.
 
-| 指標 | [比較元](benchmarks/ref-http.jsonl) | [専用エンジン開発版](benchmarks/new-http.jsonl) |
+| Metric | [llama.cpp baseline](benchmarks/ref-http.jsonl) | [Development build](benchmarks/new-http.jsonl) |
 | --- | ---: | ---: |
-| 最初の文字列までの時間の中央値 | 1.678 秒 | 1.297 秒 |
-| 生成速度の中央値 | 6.298 tok/s | 7.174 tok/s |
-| 全生成区間を合算した速度 | 5.732 tok/s | 6.601 tok/s |
-| 9 件の合計所要時間 | 42.314 秒 | 35.795 秒 |
+| Median time to first text | 1.678 s | 1.297 s |
+| Median generation speed | 6.298 tok/s | 7.174 tok/s |
+| Pooled generation speed | 5.732 tok/s | 6.601 tok/s |
+| Elapsed time for nine requests | 42.314 s | 35.795 s |
 
-生成速度は先頭の出力から最後の出力までの時間と、先頭を除いた生成トークン数から計算します。小規模な短文テストのため、長文や異なる機種での結果は変わります。
+Generation speed uses the time from the first to the last text chunk and excludes the first token. Longer prompts and different machines may yield different results.
 
-`python3 benchmarks/compare.py` で記録済みの 2 ファイルを再集計できます。現在のサーバーを計測する場合は、既定のポート 3000 で起動し、別端末で次を実行します。
+Run `python3 benchmarks/compare.py` to summarize the included logs. To measure a running server on port 3000, use a second terminal.
 
 ```sh
 python3 tests/smoke.py --port 3000
@@ -46,3 +44,5 @@ python3 benchmarks/bench_http.py --repeat 1 --out /tmp/looped-warmup.jsonl
 python3 benchmarks/bench_http.py --out /tmp/looped-current.jsonl
 python3 benchmarks/compare.py benchmarks/ref-http.jsonl /tmp/looped-current.jsonl
 ```
+
+Powered by Neutrino, Fermion Research
