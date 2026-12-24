@@ -1,9 +1,9 @@
-{"rep": 0, "name": "tokyo", "prompt": 54, "completion": 8, "ttft": 1.37397, "ms": 198.1364, "seconds": 2.7615, "text": "日本の首都は東京です。", "finish": "stop"}
-{"rep": 0, "name": "explain", "prompt": 60, "completion": 24, "ttft": 1.75026, "ms": 214.6159, "seconds": 6.6876, "text": "ニュートリノは、ほとんど重さがなく、ほとんど物質と相互作用しない小さな粒", "finish": "length"}
-{"rep": 0, "name": "code", "prompt": 67, "completion": 24, "ttft": 1.98267, "ms": 148.0626, "seconds": 5.3881, "text": "```python\nfor i in range(1, 101):\n    if i % 3 == 0", "finish": "length"}
-{"rep": 1, "name": "tokyo", "prompt": 54, "completion": 8, "ttft": 1.23636, "ms": 153.6865, "seconds": 2.3122, "text": "日本の首都は東京です。", "finish": "stop"}
-{"rep": 1, "name": "explain", "prompt": 60, "completion": 24, "ttft": 1.67819, "ms": 192.2413, "seconds": 6.0998, "text": "ニュートリノは、ほとんど重さがなく、ほとんど物質と相互作用しない小さな粒", "finish": "length"}
-{"rep": 1, "name": "code", "prompt": 67, "completion": 24, "ttft": 1.85432, "ms": 155.0744, "seconds": 5.421, "text": "```python\nfor i in range(1, 101):\n    if i % 3 == 0", "finish": "length"}
-{"rep": 2, "name": "tokyo", "prompt": 54, "completion": 8, "ttft": 1.35743, "ms": 158.7849, "seconds": 2.469, "text": "日本の首都は東京です。", "finish": "stop"}
-{"rep": 2, "name": "explain", "prompt": 60, "completion": 24, "ttft": 1.6434, "ms": 186.7135, "seconds": 5.938, "text": "ニュートリノは、ほとんど重さがなく、ほとんど物質と相互作用しない小さな粒", "finish": "length"}
-{"rep": 2, "name": "code", "prompt": 67, "completion": 24, "ttft": 1.69507, "ms": 153.9726, "seconds": 5.2365, "text": "```python\nfor i in range(1, 101):\n    if i % 3 == 0", "finish": "length"}
+{"rep": 0, "name": "capital", "prompt": 47, "completion": 7, "ttft": 1.53145, "ms": 216.527, "seconds": 2.8307, "text": "The capital of France is Paris.", "finish": "stop"}
+{"rep": 0, "name": "explain", "prompt": 49, "completion": 24, "ttft": 1.47544, "ms": 237.348, "seconds": 6.9345, "text": "A neutrino is a tiny, invisible particle that zips through everything—even the Earth—without leaving a trace.", "finish": "length"}
+{"rep": 0, "name": "code", "prompt": 54, "completion": 24, "ttft": 1.78752, "ms": 200.0414, "seconds": 6.3885, "text": "Here's a simple Python snippet to print the multiples of 3 from 1 through 100:\n\n```python", "finish": "length"}
+{"rep": 1, "name": "capital", "prompt": 47, "completion": 7, "ttft": 1.27247, "ms": 195.4755, "seconds": 2.4454, "text": "The capital of France is Paris.", "finish": "stop"}
+{"rep": 1, "name": "explain", "prompt": 49, "completion": 24, "ttft": 1.46376, "ms": 241.1948, "seconds": 7.0114, "text": "A neutrino is a tiny, invisible particle that zips through everything—even the Earth—without leaving a trace.", "finish": "length"}
+{"rep": 1, "name": "code", "prompt": 54, "completion": 24, "ttft": 1.76905, "ms": 203.1422, "seconds": 6.4415, "text": "Here's a simple Python snippet to print the multiples of 3 from 1 through 100:\n\n```python", "finish": "length"}
+{"rep": 2, "name": "capital", "prompt": 47, "completion": 7, "ttft": 1.38282, "ms": 201.8883, "seconds": 2.5942, "text": "The capital of France is Paris.", "finish": "stop"}
+{"rep": 2, "name": "explain", "prompt": 49, "completion": 24, "ttft": 1.43206, "ms": 247.4422, "seconds": 7.1234, "text": "A neutrino is a tiny, invisible particle that zips through everything—even the Earth—without leaving a trace.", "finish": "length"}
+{"rep": 2, "name": "code", "prompt": 54, "completion": 24, "ttft": 1.78273, "ms": 201.523, "seconds": 6.4178, "text": "Here's a simple Python snippet to print the multiples of 3 from 1 through 100:\n\n```python", "finish": "length"}

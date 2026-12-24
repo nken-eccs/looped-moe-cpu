@@ -26,7 +26,7 @@ chat.lib.trace_data.restype = c.c_void_p
 chat.lib.trace_count.restype = c.c_size_t
 events = threading.Event()
 cases = [
-    ("tokyo", 32),
+    ("capital", 32),
     ("explain", 64),
     ("code", 80),
     ("list", 24),
@@ -44,7 +44,7 @@ for name, cap in cases:
         history.extend(
             [
                 {"role": "assistant", "content": text},
-                {"role": "user", "content": "その答えに9を足した数を、数字だけで答えてください。"},
+                {"role": "user", "content": "Add 9 to your answer. Reply with digits only."},
             ]
         )
     else:
@@ -86,4 +86,5 @@ for name, cap in cases:
         round(chat.rate or 0, 2),
         flush=True,
     )
-print("PASS: 8 synthetic chat requests, 133 main-model score vectors")
+total = sum(len(row["logits"]) for row in expected.values())
+print(f"PASS: {len(cases)} synthetic chat requests, {total} main-model score vectors")

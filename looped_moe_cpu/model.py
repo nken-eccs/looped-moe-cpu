@@ -42,7 +42,7 @@ class Chat:
             self.draft,
         )
         if rc != 0:
-            raise RuntimeError(f"Neutrino-2 を読み込めませんでした ({rc})")
+            raise RuntimeError(f"Could not load Neutrino-2 (code {rc}).")
         atexit.register(self.lib.close_model)
         self.cache = []
         self.static = self.prefix + [200000, 200004]
@@ -55,24 +55,24 @@ class Chat:
 
     def encode(self, messages):
         if not isinstance(messages, list) or not messages or len(messages) > 512:
-            raise ValueError("会話の形式を確認してください。")
+            raise ValueError("Provide a list of 1 to 512 messages.")
         tokens = self.prefix.copy()
         for i, m in enumerate(messages):
             if not isinstance(m, dict) or not isinstance(m.get("content"), str) or not m["content"].strip():
-                raise ValueError("メッセージを入力してください。")
+                raise ValueError("Each message must contain non-empty text.")
             role = m.get("role")
             if role != ("assistant" if i % 2 else "user"):
-                raise ValueError("user、assistant の順で交互に入力してください。")
+                raise ValueError("Alternate user and assistant messages, starting with a user message.")
             tokens += [200001 if i % 2 else 200000, 200004]
             tokens += self.tok.encode(m["content"], add_special_tokens=False).ids
             tokens.append(200010)
             if i % 2:
                 tokens.append(200006)
         if len(messages) % 2 == 0:
-            raise ValueError("質問を入力してください。")
+            raise ValueError("End the conversation with a user message.")
         tokens += [200001, 200004]
         if len(tokens) > LIMIT - 16:
-            raise ValueError("会話が長すぎます。入力を短くするか、新しい会話を始めてください。")
+            raise ValueError("This chat is too long. Shorten your message or start a new chat.")
         return tokens
 
     def advance(self, ids):
@@ -80,7 +80,7 @@ class Chat:
         result = self.lib.advance(data, len(ids), len(self.cache))
         if result < 0:
             self.cache.clear()
-            raise RuntimeError(f"推論に失敗しました ({result})")
+            raise RuntimeError(f"Inference failed (code {result}).")
         self.cache.extend(ids)
         return result
 
@@ -144,7 +144,7 @@ class Chat:
             num = self.lib.next_block(anchor, len(self.cache), k, out)
             if num <= 0 or num > k + 1:
                 self.cache.clear()
-                raise RuntimeError(f"先読みの検証に失敗しました ({num})")
+                raise RuntimeError(f"Draft token verification failed (code {num}).")
             # Back off faster on outright rejections than on low confidence.
             if num == 1:
                 misses += 1

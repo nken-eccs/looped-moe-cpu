@@ -1,11 +1,15 @@
 examples = {
-    "tokyo": "日本の首都はどこですか？一文で答えてください。",
-    "explain": "ニュートリノとは何ですか？小学生にもわかるように一文で説明してください。",
-    "code": "Pythonで1から100までの整数のうち、3の倍数だけを表示するコードを簡潔に書いてください。",
-    "math": "17×23は？数字だけで答えてください。",
-    "list": "日本の四季の特徴を、季節ごとに箇条書きで教えてください。",
+    "capital": "What is the capital of France? Answer in one sentence.",
+    "explain": "Explain what a neutrino is in one sentence a child can understand.",
+    "code": "Write a short Python snippet to print the multiples of 3 from 1 through 100.",
+    "math": "What is 17 times 23? Reply with digits only.",
+    "list": "List one feature of each of the four seasons in bullet points.",
     "en": "Write a short paragraph about the importance of water for plants.",
-    "long": "次の文章の内容を一文で要約してください。"
-    + "星の中心では、水素の核融合によってエネルギーが作られます。このエネルギーは長い時間をかけて星の表面まで移動し、光として宇宙に出ていきます。"
-    * 3,
+    "long": "Summarize the following passage in one sentence. "
+    + (
+        "Stars release energy when hydrogen fuses into helium in their cores. "
+        "It can take thousands of years for this energy to reach the surface. "
+        "From there, light travels through space until it reaches a telescope or another object. "
+    )
+    * 4,
 }

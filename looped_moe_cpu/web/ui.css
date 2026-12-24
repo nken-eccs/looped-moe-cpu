@@ -1,4 +1,4 @@
-:root{--ink:#1b1c29;--muted:#717281;--line:#e5e5ed;--primary:#6346e5;--chat:744px;font-family:Inter,-apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,"Hiragino Kaku Gothic ProN","Yu Gothic UI","Noto Sans CJK JP",sans-serif;color:var(--ink);-webkit-font-smoothing:antialiased}
+:root{--ink:#1b1c29;--muted:#717281;--line:#e5e5ed;--primary:#6346e5;--chat:744px;font-family:Inter,-apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif;color:var(--ink);-webkit-font-smoothing:antialiased}
 *{box-sizing:border-box}
 body{margin:0;min-height:100vh;height:100dvh;min-height:100dvh;display:flex;flex-direction:column;background:radial-gradient(ellipse 70% 55% at 50% 48%,#f5f4ff6b,transparent),#fcfcfe}
 button,textarea{font:inherit;color:inherit}
@@ -99,6 +99,12 @@ a{color:#5938db;text-decoration:none}
  .assistant img{width:24px;height:24px}
  .answer,.stats{grid-column:1/-1}.answer{margin-top:10px}
  footer{font-size:11px;padding:12px 6px max(14px,env(safe-area-inset-bottom))}
+}
+@media(max-width:380px){
+ header{gap:8px;padding-inline:10px}
+ .brand{font-size:16px;gap:5px}.brand img{width:24px;height:24px}
+ #health{font-size:10px;letter-spacing:normal}
+ #examples{flex-direction:column}
 }
 @media(max-height:610px){#art{display:none}#panel{padding-bottom:0}h1{margin-bottom:18px}header{padding-block:8px}footer{padding-block:8px}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}

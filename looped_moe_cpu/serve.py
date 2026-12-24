@@ -88,12 +88,12 @@ class Handler(BaseHTTPRequestHandler):
         if path not in ("/v1/chat/completions", "/stop"):
             return self.error("Not found", 404)
         if self.headers.get_content_type() != "application/json":
-            return self.error("JSON を指定してください。", 415)
+            return self.error("Set the Content-Type header to application/json.", 415)
         try:
             self.connection.settimeout(30)
             n = int(self.headers.get("Content-Length", "0"))
             if n < 1 or n > 131072:
-                return self.error("入力の長さを確認してください。", 413)
+                return self.error("The request body must be between 1 and 131,072 bytes.", 413)
             req = json.loads(self.rfile.read(n))
             if not isinstance(req, dict):
                 raise ValueError
@@ -102,18 +102,18 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError
             length = req.get("max_tokens", MAX_NEW)
             if type(length) is not int or not 1 <= length <= MAX_NEW:
-                return self.error(f"出力の上限は 1〜{MAX_NEW} トークンです。")
+                return self.error(f"Set max_tokens to an integer between 1 and {MAX_NEW}.")
             if req.get("model", MODEL) != MODEL:
-                return self.error("モデルは neutrino-2 を指定してください。")
+                return self.error("Set the model to neutrino-2.")
         except (ValueError, TypeError, RecursionError):
-            return self.error("リクエストの形式を確認してください。")
+            return self.error("Invalid request. Check the JSON body and request ID.")
         if path == "/stop":
             event = active.get(rid)
             if event:
                 event.set()
             return self.reply({"stopped": bool(event)})
         if not busy.acquire(timeout=2):
-            return self.error("別の回答を生成中です。少し待って再送してください。", 429)
+            return self.error("Another reply is in progress. Please try again shortly.", 429)
         event = active[rid] = threading.Event()
         try:
             inference.submit(self.generate, req, rid, length, event).result()
@@ -190,9 +190,9 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             engine.cache.clear()
             if started:
-                self.wfile.write(b'data: {"error":{"message":"Inference error"}}\n\n')
+                self.wfile.write(b'data: {"error":{"message":"Could not generate a reply. Please try again."}}\n\n')
             else:
-                self.error("回答の生成中にエラーが発生しました。", 500)
+                self.error("Could not generate a reply. Please try again.", 500)
 
 
 def serve(library, models, port):

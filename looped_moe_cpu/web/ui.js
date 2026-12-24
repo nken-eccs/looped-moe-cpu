@@ -16,9 +16,9 @@ async function health(){
   try {
     const res = await fetch('/health');
     if (!res.ok || (await res.json()).model !== 'neutrino-2') throw Error();
-    badge.className='ready'; badge.textContent='稼働中';
+    badge.className='ready'; badge.textContent='Ready';
   } catch {
-    badge.className='off'; badge.textContent='未接続';
+    badge.className='off'; badge.textContent='Offline';
   }
 }
 health();
@@ -43,18 +43,18 @@ function node(type,cls,parent,text){
 function copyControl(parent,content){
   const b=node('button','',parent);
   b.innerHTML='<svg viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v10a1 1 0 0 0 1 1h1"/></svg>';
-  const label=node('span','',b,'コピー');
+  const label=node('span','',b,'Copy');
   b.onclick=async()=>{
     try {
       await navigator.clipboard.writeText(content);
-      label.textContent='コピーしました';
+      label.textContent='Copied';
     } catch {
       const range=document.createRange();
       range.selectNodeContents(parent.previousElementSibling);
       const s=window.getSelection(); s.removeAllRanges();s.addRange(range);
-      label.textContent='選択しました';
+      label.textContent='Selected';
     }
-    setTimeout(()=>{label.textContent='コピー';},1700);
+    setTimeout(()=>{label.textContent='Copy';},1700);
   };
 }
 function cancel(){
@@ -67,9 +67,10 @@ function cancel(){
 function reset(){
   cancel();running=null;conversation=[];
   log.replaceChildren();document.body.classList.remove('live');
-  input.value='';el('capacity').textContent='4K コンテキスト';
+  input.value='';el('capacity').textContent='4K context';
   refresh();input.focus();
 }
+class ChatError extends Error {}
 async function ask(question){
   const text=question.trim();
   if (!text || running) return;
@@ -81,7 +82,7 @@ async function ask(question){
   const row=node('div','assistant',log), logo=node('img','',row);
   logo.src='/logo.svg';logo.alt='';
   node('b','',row,'Neutrino-2');
-  const answer=node('div','answer loading',row,'入力を処理中');
+  const answer=node('div','answer loading',row,'Reading your message');
   const stats=node('div','stats',row);
   input.value='';refresh();bottom();
   let output='',finish='',timing,usage,complete=false;
@@ -90,7 +91,7 @@ async function ask(question){
       body:JSON.stringify({messages,stream:true,model:'neutrino-2',request_id:id}),signal:req.controller.signal});
     if (!res.ok) {
       const msg=await res.json().catch(()=>null);
-      throw Error(msg?.error?.message || 'サーバーに接続できません。少し待って再送してください。');
+      throw new ChatError(msg?.error?.message || 'The server could not process your request. Please try again.');
     }
     const reader=res.body.getReader(), decoder=new TextDecoder();
     let buf='';
@@ -105,7 +106,7 @@ async function ask(question){
         if(!line.startsWith('data: ')) continue;
         if(line.trim()==='data: [DONE]'){complete=true;break;}
         const msg=JSON.parse(line.slice(6));
-        if(msg.error) throw Error('推論に失敗しました。もう一度お試しください。');
+        if(msg.error) throw new ChatError('Could not generate a reply. Please try again.');
         const choice=msg.choices[0], chunk=choice.delta.content;
         if(chunk) {
           const scroll=nearEnd();
@@ -119,14 +120,14 @@ async function ask(question){
         }
       }
     }
-    if(!complete || !output) throw Error('回答を取得できませんでした。再送してください。');
+    if(!complete || !output) throw new ChatError('The reply was incomplete. Please try again.');
   } catch(err) {
     if(running!==req) return;
     const aborted=req.controller.signal.aborted;
     finish=aborted?'stopped':'error';
     if(!output){
       answer.className=aborted?'answer':'answer error';
-      answer.textContent=aborted?'生成を停止しました。':(err.name==='TypeError'?'接続を確認して、もう一度お試しください。':err.message);
+      answer.textContent=aborted?'Generation stopped.':(err instanceof ChatError?err.message:'Check your connection and try again.');
       if(!input.value) input.value=text;
     }
     if(!aborted) health();
@@ -135,15 +136,15 @@ async function ask(question){
       const scroll=nearEnd();
       if(output.trim()){
         conversation=[...messages,{role:'assistant',content:output}];
-        const status=finish==='stopped'?'途中で停止しました':finish==='length'?'出力上限に達しました':finish==='error'?'接続が途切れました':
-          (usage.completion_tokens+' トークン · '+timing.seconds.toFixed(1)+' 秒');
+        const status=finish==='stopped'?'Stopped':finish==='length'?'Reply limit reached':finish==='error'?'Reply interrupted':
+          (usage.completion_tokens+(usage.completion_tokens===1?' token':' tokens')+' · '+timing.seconds.toFixed(1)+' s');
         const rate=timing?.tokens_per_second;
-        const label=node('span','',stats,status+(rate>0?' · '+rate.toFixed(1)+' トークン/秒':''));
+        const label=node('span','',stats,status+(rate>0?' · '+rate.toFixed(1)+' tokens/s':''));
         if(timing?.first_token>0){
-          label.title='回答開始まで '+timing.first_token.toFixed(2)+' 秒。生成速度は回答開始後の平均です。';
+          label.title='First token in '+timing.first_token.toFixed(2)+' s. Speed is averaged over the rest of the reply.';
         }
         copyControl(stats,output);
-        if(usage) el('capacity').textContent=usage.total_tokens.toLocaleString('ja-JP')+' / 4,096 トークン';
+        if(usage) el('capacity').textContent=usage.total_tokens.toLocaleString('en-US')+' / 4,096 tokens';
       }
       running=null;refresh();
       if(scroll) bottom();
@@ -164,6 +165,6 @@ el('new').onclick=reset;
 stopBtn.onclick=cancel;
 el('info').onclick=()=>el('about').showModal();
 el('about').onclick=e=>{if(e.target===el('about') && e.target.getBoundingClientRect().left>e.clientX) e.target.close();};
-const examples=['ニュートリノとは何ですか？小学生にもわかるように一文で説明してください。','「明日お会いできるのを楽しみにしています」を自然な英語に訳してください。','卵とご飯を使って、15分で作れる夕食を一つ提案してください。作り方は3ステップで簡潔に。'];
+const examples=['Explain what a neutrino is in one sentence a child can understand.','How do I say “See you tomorrow” in Spanish? Explain when to use the phrase.','Suggest a 15-minute dinner using eggs and rice. Give me three short steps.'];
 document.querySelectorAll('#examples button').forEach((button,i)=>button.onclick=()=>ask(examples[i]));
 refresh();

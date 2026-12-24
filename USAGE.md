@@ -11,7 +11,7 @@ Open [http://127.0.0.1:3000/](http://127.0.0.1:3000/) on the same machine. The s
 For a single answer, append `--prompt` to the startup command.
 
 ```sh
-uvx --from git+https://github.com/nken-eccs/looped-moe-cpu.git@v0.1.0 looped-moe-cpu --prompt 'What is a neutrino?'
+uvx --from git+https://github.com/nken-eccs/looped-moe-cpu.git@v0.1.1 looped-moe-cpu --prompt 'What is a neutrino?'
 ```
 
 ## Options
@@ -44,7 +44,7 @@ The server handles one request at a time. The 4,096-token context includes syste
 With Python 3.10+, venv and pip, you can also run from source. The script uses uv when available and otherwise installs into a local virtual environment.
 
 ```sh
-git clone --depth 1 --branch v0.1.0 https://github.com/nken-eccs/looped-moe-cpu.git && ./looped-moe-cpu/run.sh
+git clone --depth 1 --branch v0.1.1 https://github.com/nken-eccs/looped-moe-cpu.git && ./looped-moe-cpu/run.sh
 ```
 
 ## Engine and model

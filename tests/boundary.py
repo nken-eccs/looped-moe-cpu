@@ -18,7 +18,7 @@ m.lib.trace_clear()
 start = time.perf_counter()
 assert m.lib.restore_prefix() == len(m.static)
 m.cache = m.static.copy()
-body = m.tok.encode("冬の夜空に星が見えます。春には桜が咲きます。", add_special_tokens=False).ids
+body = m.tok.encode("Stars shine in the winter sky. Flowers bloom in the spring. ", add_special_tokens=False).ids
 source = m.static + (body * 140)[: 1330 - len(m.static)] + [200010, 200001, 200004]
 assert len(source) == 1333
 positions = [159, 254, 257, 385, 513, 641, 769, 897, 1023, 1026, 1154, 1279, 1283, 1333]
@@ -52,4 +52,5 @@ save("restore", [t])
 assert rows[0]["scores"] == rows[-1]["scores"]
 if rows != json.loads((root / "tests" / "boundary.json").read_text()):
     raise RuntimeError("A cache boundary score or token sequence changed")
-print("PASS: 19 cache checks, 29 main-model score vectors")
+total = sum(len(row["scores"]) for row in rows)
+print(f"PASS: {len(rows)} cache checks, {total} main-model score vectors")

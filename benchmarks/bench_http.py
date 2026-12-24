@@ -11,8 +11,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 from prompts import examples
 
 
-def run_one(name, rep, cap):
-    conn = http.client.HTTPConnection("127.0.0.1", 3000, timeout=240)
+def run_one(name, rep, cap, port):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=240)
     data = json.dumps(
         dict(stream=True, max_tokens=cap, messages=[dict(role="user", content=examples[name])])
     ).encode()
@@ -63,11 +63,12 @@ if __name__ == "__main__":
     parser.add_argument("--out", required=True)
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--tokens", type=int, default=24)
-    parser.add_argument("--cases", default="tokyo,explain,code")
+    parser.add_argument("--cases", default="capital,explain,code")
+    parser.add_argument("--port", type=int, default=3000)
     args = parser.parse_args()
     with open(args.out, "w") as dest:
         for rep in range(args.repeat):
             for name in args.cases.split(","):
-                row = run_one(name, rep, args.tokens)
+                row = run_one(name, rep, args.tokens, args.port)
                 print(json.dumps(row, ensure_ascii=False), file=dest, flush=True)
                 print(name, row["ttft"], row["ms"], flush=True)

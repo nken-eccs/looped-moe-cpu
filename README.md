@@ -7,7 +7,7 @@ Requires x86-64 Linux, AVX-512 VNNI and VBMI2, glibc 2.35+, GCC/G++ 12+, Git and
 By downloading the model (6.17 GB), you accept the [Fermion Community License 1.1](https://huggingface.co/nken1007/looped-moe-cpu-gguf/blob/main/LICENSE).
 
 ```sh
-uvx --from git+https://github.com/nken-eccs/looped-moe-cpu.git@v0.1.0 looped-moe-cpu
+uvx --from git+https://github.com/nken-eccs/looped-moe-cpu.git@v0.1.1 looped-moe-cpu
 ```
 
 When you see `Chat ready`, open [http://127.0.0.1:3000](http://127.0.0.1:3000/).

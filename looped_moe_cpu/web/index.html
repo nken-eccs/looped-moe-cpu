@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ja">
+<html lang="en">
 <head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">
 <meta name="color-scheme" content="light">
@@ -9,14 +9,14 @@
 <body>
 <header>
   <div class="brand"><img alt="" src="/logo.svg" width="34" height="34">Looped MoE CPU</div>
-  <span id="health" role="status">接続中</span>
+  <span id="health" role="status">Connecting</span>
   <div class="bar">
-    <button id="new" title="新しい会話" aria-label="新しい会話"><svg viewBox="0 0 24 24"><path d="M14 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><path d="M10 14v-3L18.2 2.8a2.1 2.1 0 0 1 3 3L13 14Z"/></svg><span>新しい会話</span></button>
-    <button id="info" aria-label="モデル情報" title="モデル情報"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.4"/></svg></button>
+    <button id="new" title="New chat" aria-label="New chat"><svg viewBox="0 0 24 24"><path d="M14 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><path d="M10 14v-3L18.2 2.8a2.1 2.1 0 0 1 3 3L13 14Z"/></svg><span>New chat</span></button>
+    <button id="info" aria-label="Model info" title="Model info"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.4"/></svg></button>
   </div>
 </header>
 <main>
-  <div id="history"><div id="log" role="log" aria-label="会話"></div></div>
+  <div id="history"><div id="log" role="log" aria-label="Conversation"></div></div>
   <div id="panel">
     <section id="intro">
       <svg id="art" viewBox="0 0 310 145" aria-hidden="true">
@@ -31,30 +31,30 @@
         <g id="paths" fill="none" stroke="url(#ink)" stroke-width=".83"></g>
         <circle fill="url(#core)" cx="155" cy="72.5" r="10.2"/>
       </svg>
-      <h1>何をお手伝いしましょうか？</h1>
+      <h1>How can I help?</h1>
     </section>
-    <form id="ask">
-      <textarea rows="1" id="prompt" aria-label="メッセージ" placeholder="Neutrino-2 に質問する" maxlength="16000" required></textarea>
+    <form id="ask" novalidate>
+      <textarea rows="1" id="prompt" aria-label="Message" placeholder="Ask Neutrino-2" maxlength="16000" required></textarea>
       <div class="tools">
-        <span id="note"><svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6" rx=".8"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3M19 9h3m-3 6h3"/></svg>CPU<span class="sep">·</span><span id="capacity">4K コンテキスト</span></span>
-        <button id="send" type="submit" aria-label="送信" title="送信" disabled><svg viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button>
-        <button id="stop" type="button" aria-label="生成を停止" title="生成を停止" hidden><svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor" stroke="none"/></svg></button>
+        <span id="note"><svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6" rx=".8"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3M19 9h3m-3 6h3"/></svg>CPU<span class="sep">·</span><span id="capacity">4K context</span></span>
+        <button id="send" type="submit" aria-label="Send" title="Send" disabled><svg viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button>
+        <button id="stop" type="button" aria-label="Stop generating" title="Stop generating" hidden><svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor" stroke="none"/></svg></button>
       </div>
     </form>
     <div id="examples">
-      <button><svg viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="11" ry="4.6" transform="rotate(-42 12 12)"/><ellipse cx="12" cy="12" rx="11" ry="4.6" transform="rotate(42 12 12)"/><circle cx="12" cy="12" r="1"/></svg>ニュートリノとは？</button>
-      <button><svg viewBox="0 0 24 24"><path d="M2 5h12M8 2v3m3 0q-1 9-9 12M5 8q2 5 6 7m1 6 5-12 5 12m-8-4h6"/></svg>英訳を試す</button>
-      <button><svg viewBox="0 0 24 24"><path d="M4 2v6a3 3 0 0 0 6 0V2M7 2v20m12 0V2q-5 1-5 12h5"/></svg>夕食のアイデア</button>
+      <button><svg viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="11" ry="4.6" transform="rotate(-42 12 12)"/><ellipse cx="12" cy="12" rx="11" ry="4.6" transform="rotate(42 12 12)"/><circle cx="12" cy="12" r="1"/></svg>What is a neutrino?</button>
+      <button><svg viewBox="0 0 24 24"><path d="M2 5h12M8 2v3m3 0q-1 9-9 12M5 8q2 5 6 7m1 6 5-12 5 12m-8-4h6"/></svg>Translate a phrase</button>
+      <button><svg viewBox="0 0 24 24"><path d="M4 2v6a3 3 0 0 0 6 0V2M7 2v20m12 0V2q-5 1-5 12h5"/></svg>Quick dinner</button>
     </div>
   </div>
 </main>
 <footer>Powered by Neutrino, Fermion Research</footer>
 <dialog id="about" aria-labelledby="title">
-  <form method="dialog"><button title="閉じる" aria-label="閉じる"><svg viewBox="0 0 24 24"><path d="M5 5l14 14M19 5 5 19"/></svg></button></form>
+  <form method="dialog"><button title="Close" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M5 5l14 14M19 5 5 19"/></svg></button></form>
   <h2 id="title">Neutrino-2</h2>
-  <p>Fermion Research が公開した言語モデルです。公式の重みを GGUF に変換し、この端末の CPU で実行しています。非公式の実装です。</p>
-  <dl><dt>パラメータ数</dt><dd>264 億</dd><dt>会話の上限</dt><dd>4,096 トークン</dd><dt>1 回の出力上限</dt><dd>512 トークン</dd><dt>思考モード</dt><dd>オフ</dd></dl>
-  <p>会話はこのタブでのみ表示され、再読み込みすると消えます。回答には誤りが含まれることがあります。</p>
-  <a href="https://huggingface.co/FermionResearch/Neutrino-2" target="_blank" rel="noreferrer">公式モデル情報 ↗</a>
+  <p>This unofficial app runs Fermion Research’s Neutrino-2 on your CPU using converted GGUF weights.</p>
+  <dl><dt>Parameters</dt><dd>26.4 billion</dd><dt>Context window</dt><dd>4,096 tokens</dd><dt>Max reply length</dt><dd>512 tokens</dd><dt>Thinking mode</dt><dd>Off</dd></dl>
+  <p>Reloading this tab clears the chat. Check important answers for accuracy.</p>
+  <a href="https://huggingface.co/FermionResearch/Neutrino-2" target="_blank" rel="noreferrer">Original model card ↗</a>
 </dialog>
 </body></html>
