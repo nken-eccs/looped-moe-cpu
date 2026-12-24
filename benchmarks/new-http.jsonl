@@ -1,0 +1,9 @@
+{"rep": 0, "name": "tokyo", "prompt": 54, "completion": 8, "ttft": 1.15399, "ms": 139.3934, "seconds": 2.1298, "text": "日本の首都は東京です。", "finish": "stop"}
+{"rep": 0, "name": "explain", "prompt": 60, "completion": 24, "ttft": 1.29737, "ms": 168.6948, "seconds": 5.1774, "text": "ニュートリノは、ほとんど重さがなく、ほとんど物質と相互作用しない小さな粒", "finish": "length"}
+{"rep": 0, "name": "code", "prompt": 67, "completion": 24, "ttft": 1.48515, "ms": 136.9346, "seconds": 4.6347, "text": "```python\nfor i in range(1, 101):\n    if i % 3 == 0", "finish": "length"}
+{"rep": 1, "name": "tokyo", "prompt": 54, "completion": 8, "ttft": 1.09619, "ms": 167.0564, "seconds": 2.2656, "text": "日本の首都は東京です。", "finish": "stop"}
+{"rep": 1, "name": "explain", "prompt": 60, "completion": 24, "ttft": 1.32705, "ms": 169.1304, "seconds": 5.2171, "text": "ニュートリノは、ほとんど重さがなく、ほとんど物質と相互作用しない小さな粒", "finish": "length"}
+{"rep": 1, "name": "code", "prompt": 67, "completion": 24, "ttft": 1.51154, "ms": 133.6537, "seconds": 4.5857, "text": "```python\nfor i in range(1, 101):\n    if i % 3 == 0", "finish": "length"}
+{"rep": 2, "name": "tokyo", "prompt": 54, "completion": 8, "ttft": 1.2021, "ms": 122.2552, "seconds": 2.058, "text": "日本の首都は東京です。", "finish": "stop"}
+{"rep": 2, "name": "explain", "prompt": 60, "completion": 24, "ttft": 1.2526, "ms": 170.9899, "seconds": 5.1855, "text": "ニュートリノは、ほとんど重さがなく、ほとんど物質と相互作用しない小さな粒", "finish": "length"}
+{"rep": 2, "name": "code", "prompt": 67, "completion": 24, "ttft": 1.38009, "ms": 137.4389, "seconds": 4.5412, "text": "```python\nfor i in range(1, 101):\n    if i % 3 == 0", "finish": "length"}

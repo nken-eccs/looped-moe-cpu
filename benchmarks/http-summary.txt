@@ -1,0 +1,6 @@
+case        first seconds    median tok/s     pooled tok/s     total seconds    same text
+tokyo        1.357   1.154   6.298   7.174   5.875   6.998   7.543   6.453 3/3
+explain      1.678   1.297   5.202   5.913   5.054   5.896  18.725  15.580 3/3
+code         1.854   1.485   6.495   7.303   6.563   7.352  16.046  13.762 3/3
+all          1.678   1.297   6.298   7.174   5.732   6.601  42.314  35.795 9/9
+First -22.7% | Median 1.139x | Pooled 1.152x | Total 1.182x, -15.4%

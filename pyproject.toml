@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "looped-moe-cpu"
+version = "0.1.0"
+description = "An unofficial local CPU runner for Fermion Research's Neutrino-2"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE", "licenses/*.txt"]
+dependencies = [
+    "cmake==4.5.1",
+    "ninja==1.13.2",
+    "tokenizers==0.23.3",
+    "huggingface_hub==2.8.0",
+]
+
+[project.scripts]
+looped-moe-cpu = "looped_moe_cpu.__main__:main"
+
+[tool.setuptools]
+packages = ["looped_moe_cpu"]
+
+[tool.setuptools.package-data]
+looped_moe_cpu = ["native/*.cpp", "native/*.hpp", "native/CMakeLists.txt", "web/*", "SHA256SUMS"]

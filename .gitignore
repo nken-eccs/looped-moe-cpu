@@ -1,0 +1,14 @@
+.env
+.venv/
+.cache/
+__pycache__/
+*.pyc
+*.so
+*.gguf
+*.weights
+tokenizer.json
+build/
+dist/
+*.egg-info/
+*.log
+.ruff_cache/
