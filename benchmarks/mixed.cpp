@@ -5,6 +5,7 @@
 #include <dispatch/dispatch.h>
 #include <random>
 namespace fast {
+#include "hint.hpp"
 namespace prior {
 #define run_product prior_run_product
 #include "baseline.hpp"
@@ -46,7 +47,7 @@ struct Matrix {
 struct Team {
     Matrix weights[2][8];
     std::atomic<int> next{0};
-    int width = 0, miss = 0, fill = 0;
+    int width = 0, miss = 0, fill = 0, test = 0;
     template <bool Old> static void worker(void *ctx, size_t id) {
         Team &self = *static_cast<Team *>(ctx);
         for (int j = int(id); j < 8 * 12; j = self.next.fetch_add(1, std::memory_order_relaxed)) {
@@ -55,6 +56,11 @@ struct Team {
             auto &m = self.weights[self.width][e];
             auto op = Old ? (e < self.miss ? fast::prior::product<2, true> : fast::prior::product<0, true>)
                           : (e < self.miss ? fast::product<2, true> : fast::product<0, true>);
+            if (!Old && e >= self.miss && self.test) {
+                auto cached = self.test == 1 ? fast::hint_rows<4> : fast::hint_rows<8>;
+                cached(m.nt, m.scale.data(), row, row + 192, m.w);
+                continue;
+            }
             op(m.data.data(), m.rate, m.nt, m.scale.data(), row, row + 192, m.w);
         }
     }
@@ -81,20 +87,21 @@ struct Team {
                 bank[i].w.fill = i < fill;
         once<true>();
         auto ref = result();
-        once<false>();
-        auto got = result();
-        if (std::memcmp(ref.data(), got.data(), ref.size() * 4))
-            std::abort();
-        for (int i = 0; i < 41; i++) {
-            double a, b;
-            if (i % 2) {
-                a = once<true>();
-                b = once<false>();
-            } else {
-                b = once<false>();
-                a = once<true>();
+        for (test=0;test<3;test++) {
+            once<false>();
+            auto got=result();
+            if (std::memcmp(ref.data(), got.data(), ref.size() * 4)) std::abort();
+        }
+        std::mt19937 gen(100);
+        int seq[4]={-1,0,1,2};
+        for (int i = 0; i < 101; i++) {
+            double t[4];
+            std::shuffle(seq, seq+4, gen);
+            for (auto variant : seq) {
+                test=variant;
+                t[variant+1] = test<0 ? once<true>() : once<false>();
             }
-            std::printf("MIX %d %d %d %.3f %.3f\n", hits, fills, i, a, b);
+            std::printf("GRID %d %d %d %.3f %.3f %.3f %.3f\n", hits, fills, i, t[0], t[1], t[2], t[3]);
         }
         std::puts("PASS: all expert rows match");
     }

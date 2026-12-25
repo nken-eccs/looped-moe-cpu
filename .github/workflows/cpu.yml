@@ -1,4 +1,4 @@
-name: Compare mixed expert workloads
+name: Check for expert bandwidth limits
 on:
   push:
     branches: [cpu/arm-lab-04]
@@ -6,14 +6,17 @@ permissions:
   contents: read
 jobs:
   mixed:
-    runs-on: macos-15
+    strategy:
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Alternate 41 times per reuse pattern
+      - name: Shuffle four cache variants for 101 rounds
         run: |
           set -eu
           sysctl machdep.cpu.brand_string hw.memsize hw.physicalcpu
