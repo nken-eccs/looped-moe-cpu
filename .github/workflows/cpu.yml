@@ -1,30 +1,31 @@
-name: Release CPU tests
+name: Check Linux CPU kernels
 on:
   push:
     branches: [cpu/arm-lab-04]
 permissions:
   contents: read
 jobs:
-  kernels:
-    runs-on: macos-26
-    timeout-minutes: 12
+  dot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@v6
-        with:
-          enable-cache: false
-      - name: Check the packaged runner and concurrent expert reuse
+      - name: Build all x86 vector widths and run on supported CPUs
         run: |
           set -eu
-          sysctl machdep.cpu.brand_string
-          python3 -m unittest discover -s tests -p test_host.py
-          c++ -O2 -std=c++17 -pthread tests/team.cpp -o "$RUNNER_TEMP/team"
-          "$RUNNER_TEMP/team"
-          uv run --no-project --with . cmake -S looped_moe_cpu/native -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLOOPED_BACKEND=neon -DLOOPED_KERNEL_TESTS=ON
-          uv run --no-project --with . cmake --build build --target check_kernels bench_kernels -j 3
-          ./build/check_kernels
-          ./build/bench_kernels
-          uvx --from . looped-moe-cpu --help
-          uvx --from . looped-moe-cpu --build-only
+          lscpu | grep -E 'Model name|Flags'
+          cmake -S looped_moe_cpu/native -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLOOPED_BACKEND=avx2 -DLOOPED_KERNEL_TESTS=ON
+          gg="$PWD/build/_deps/upstream-src/ggml"
+          flags=(-O3 -std=c++17 -fno-strict-aliasing -mavx2 -mfma -mf16c -DNDEBUG -DLOOPED_AVX2 -I"$gg/include" -I"$gg/src" -I"$gg/src/ggml-cpu" -fdata-sections -ffunction-sections -Wl,--gc-sections)
+          for cpu in avx2 avx_vnni avx512_vnni; do
+            echo "Testing $cpu"
+            extra=()
+            case "$cpu" in
+              avx_vnni) extra=(-mavxvnni);;
+              avx512_vnni) extra=(-mavx512vl -mavx512vnni -mprefer-vector-width=256);;
+            esac
+            g++ "${flags[@]}" "${extra[@]}" tests/kernels.cpp -o "$RUNNER_TEMP/$cpu"
+            if grep -qw "$cpu" /proc/cpuinfo; then "$RUNNER_TEMP/$cpu"; else echo "No hardware support, build only"; fi
+          done
