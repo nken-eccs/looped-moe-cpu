@@ -1,10 +1,33 @@
-name: Check for expert bandwidth limits
+name: Release CPU tests
 on:
   push:
     branches: [cpu/arm-lab-04]
 permissions:
   contents: read
 jobs:
+  kernels:
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+      - name: Check the packaged runner and concurrent expert reuse
+        run: |
+          set -eu
+          sysctl machdep.cpu.brand_string
+          python3 -m unittest discover -s tests -p test_host.py
+          c++ -O2 -std=c++17 -pthread tests/team.cpp -o "$RUNNER_TEMP/team"
+          "$RUNNER_TEMP/team"
+          uv run --no-project --with . cmake -S looped_moe_cpu/native -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLOOPED_BACKEND=neon -DLOOPED_KERNEL_TESTS=ON
+          uv run --no-project --with . cmake --build build --target check_kernels bench_kernels -j 3
+          ./build/check_kernels
+          ./build/bench_kernels
+          uvx --from . looped-moe-cpu --help
+          uvx --from . looped-moe-cpu --build-only
   mixed:
     strategy:
       matrix:
@@ -16,7 +39,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Shuffle four cache variants for 101 rounds
+      - name: Alternate 101 times per reuse pattern
         run: |
           set -eu
           sysctl machdep.cpu.brand_string hw.memsize hw.physicalcpu

@@ -70,6 +70,9 @@ struct Bank {
     bool trace=false;
     bool direct=false;
     bool compact=false;
+#if defined(LOOPED_NEON)
+    bool single_all_hits = false;
+#endif
     int bonus=0;
     int tile=24;
 #ifdef N2_EXPERT_TEAM
@@ -434,15 +437,18 @@ bool n2_experts(const ggml_compute_params *p,ggml_tensor *dst) {
             w.list[w.count++]={inputs+groups*(t*nb+(nb==1?0:u)),(float*)((char*)dst->data+t*dst->nb[2]+u*dst->nb[1])};
         }
         bank.plan(data->data,cols,tokens,raw);
-#ifdef N2_EXPERT_TEAM
-        if (bank.helpers.enabled()) {
-            int misses = 0;
-            for (int i = 0; i < bank.nactive; ++i) {
-                const auto &w = bank.task[bank.active[i]];
-                misses += !w.stored || w.fill;
-            }
-            bank.bucket = tokens > 5 ? 0 : misses * 4 >= bank.nactive ? 1 : 2;
+#if defined(LOOPED_NEON) || defined(N2_EXPERT_TEAM)
+        int misses = 0;
+        for (int i = 0; i < bank.nactive; ++i) {
+            const auto &w = bank.task[bank.active[i]];
+            misses += !w.stored || w.fill;
         }
+#if defined(LOOPED_NEON)
+        bank.single_all_hits = tokens == 1 && !misses;
+#endif
+#ifdef N2_EXPERT_TEAM
+        bank.bucket = tokens > 5 ? 0 : misses * 4 >= bank.nactive ? 1 : 2;
+#endif
 #endif
         bank.ticket.store(p->nth,std::memory_order_relaxed);
         if(bank.direct)oldbook.prepare(raw);

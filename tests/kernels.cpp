@@ -352,6 +352,12 @@ int main() {
     for (int rate = 4; rate <= 8; ++rate)
         check_experts<4>(rate, 1);
     fast::bank.compact = false;
+    fast::bank.single_all_hits = true;
+    for (int rate = 4; rate <= 8; ++rate) {
+        check_experts<2>(rate, 1);
+        check_experts<4>(rate, 1);
+    }
+    fast::bank.single_all_hits = false;
 #endif
     for (int rate = 4; rate <= 8; rate++)
         for (int count : {1, 2, 3, 4, 5}) {

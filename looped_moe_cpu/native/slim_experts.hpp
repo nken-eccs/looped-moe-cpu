@@ -131,8 +131,12 @@ static void run_product(const uint32_t *words, int nt, const float *scale, int f
     }
     if constexpr (!rate) {
         if ((last - first) % 8 == 0) {
-            switch(w.count) {
-            case 1: return neon_cached<1>(nt, scale, first, last, w);
+            switch (w.count) {
+            case 1:
+                // One sequential stream wins when every expert is a hit.
+                if (!bank.single_all_hits)
+                    return neon_cached<1>(nt, scale, first, last, w);
+                break;
             case 2: return neon_cached<2>(nt, scale, first, last, w);
             case 3: return neon_cached<3>(nt, scale, first, last, w);
             }
