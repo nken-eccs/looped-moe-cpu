@@ -1,0 +1,46 @@
+name: CPU smoke test
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [cpu/arm64-avx2]
+
+permissions:
+  contents: read
+
+jobs:
+  chat:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            machine: arm64
+            backend: auto
+          - os: ubuntu-24.04
+            machine: x86_64
+            backend: avx2
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+      - name: Build and run a local chat
+        shell: bash
+        run: |
+          set -eu
+          test "$(uname -m)" = "${{ matrix.machine }}"
+          if [ "$(uname)" = Darwin ]; then sysctl machdep.cpu.brand_string; fi
+          uvx --from . looped-moe-cpu --slots 0 --backend "${{ matrix.backend }}" --port 31981 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 900); do
+            if curl -fs http://127.0.0.1:31981/health; then break; fi
+            kill -0 "$server"
+            sleep 1
+          done
+          python3 tests/smoke.py --port 31981
