@@ -21,6 +21,7 @@ X86 = {"avx2", "fma", "f16c", "sse4_2"}
 BACKENDS = {
     "avx512": X86 | {"avx512f", "avx512dq", "avx512bw", "avx512vl", "avx512_vnni", "avx512_vbmi2"},
     "avx2-vnni": X86 | {"avx_vnni"},
+    "avx512vl": X86 | {"avx512f", "avx512vl", "avx512_vnni"},
     "avx2": X86,
     "neon": {"asimd", "asimddp"},
 }
@@ -49,6 +50,35 @@ def select_backend(machine, flags, requested):
     raise SystemExit(f"Unsupported CPU for {target}. Missing {missing}.")
 
 
+def linux_defaults():
+    # Count physical cores visible to this process. Leave enough memory for
+    # file-backed GGUF pages, the packed projections, and the operating system.
+    affinity = os.sched_getaffinity(0)
+    workers = len(affinity)
+    try:
+        workers = len(
+            {
+                Path(f"/sys/devices/system/cpu/cpu{i}/topology/thread_siblings_list").read_text().strip()
+                for i in affinity
+            }
+        )
+    except OSError:
+        pass
+    try:
+        quota, period = Path("/sys/fs/cgroup/cpu.max").read_text().split()
+        if quota != "max":
+            workers = min(workers, int(quota) // int(period))
+    except (ValueError, OSError, ZeroDivisionError):
+        pass
+    memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    try:
+        memory = min(memory, int(Path("/sys/fs/cgroup/memory.max").read_text()))
+    except (ValueError, OSError):
+        pass
+    slots = 35 if memory >= 15 << 30 else 12 if memory >= 12 << 30 else 0
+    return max(1, min(workers, 8)), slots
+
+
 def check_host(requested):
     machine = platform.machine().lower()
     if sys.platform == "darwin":
@@ -63,17 +93,17 @@ def check_host(requested):
     if sys.platform != "linux":
         raise SystemExit("Use macOS on Apple Silicon or Linux on x86-64 or ARM64.")
     cpu = Path("/proc/cpuinfo").read_text().split("\n\n")[0]
-    rows = dict(
-        (k.strip().lower(), v.strip())
+    rows = {
+        k.strip().lower(): v.strip()
         for k, v in (line.split(":", 1) for line in cpu.splitlines() if ":" in line)
-    )
+    }
     flags = set(rows.get("flags", rows.get("features", "")).split())
     backend = select_backend(machine, flags, requested)
     libc, version = platform.libc_ver()
     if backend != "neon" and (libc != "glibc" or tuple(map(int, version.split(".")[:2])) < (2, 35)):
         raise SystemExit("glibc >= 2.35 is required for the x86 vector math kernels.")
     host = rows.get("model name", machine) + " " + " ".join(sorted(flags)) + " " + libc + version
-    return backend, host, 4, 35
+    return backend, host, *linux_defaults()
 
 
 @contextmanager
@@ -185,9 +215,7 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--port", type=integer(1, 65535), default=3000)
     cli.add_argument("--backend", choices=["auto", *BACKENDS], default="auto", help="CPU kernel selection")
-    cli.add_argument(
-        "--threads", type=integer(1, 16), help="worker count, defaults to Mac performance cores or 4"
-    )
+    cli.add_argument("--threads", type=integer(1, 16), help="override the automatic worker count")
     cli.add_argument(
         "--slots",
         type=integer(0, 40),

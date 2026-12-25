@@ -1,13 +1,13 @@
-name: Apple Silicon numerical checks
+name: Apple Silicon validation
 on:
   push:
     branches: [cpu/arm64-avx2]
 permissions:
   contents: read
 jobs:
-  trace:
+  apple:
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -15,26 +15,32 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: false
-      - name: Check the first differing stage
+      - name: Check all greedy logits, then start the chat server
         env:
-          NATIVE_TEST: 1
-          N2_PREFIX: 0
-          N2_DRAFT: 0
-          N2_THREADS: 3
           N2_SLOTS: 0
-          CXXFLAGS: -DNATIVE_HOOKS=1
         run: |
           set -eu
-          sysctl machdep.cpu.brand_string
-          uv run --no-project --with . python - <<'PY'
+          sysctl machdep.cpu.brand_string hw.memsize
+          python3 -m unittest discover -s tests -p test_host.py
+          uv run --no-project --with . python -u - <<'PY'
+          import os,subprocess,sys
           from looped_moe_cpu.__main__ import check_host, build_engine, get_models, CACHE
-          from looped_moe_cpu.model import Chat
-          backend,host,_,_=check_host('auto')
+          backend,host,threads,_=check_host("auto")
+          print(backend,host,threads,flush=True)
+          os.environ["N2_THREADS"]=str(threads)
           CACHE.mkdir(parents=True,exist_ok=True)
           lib=build_engine(CACHE,backend,host,True)
-          chat=Chat(lib,get_models(CACHE))
-          for n in [1,12,31]:
-              print('Probe',n,flush=True)
-              chat.cache.clear()
-              print(chat.advance(chat.static[:n]),flush=True)
+          folder=get_models(CACHE)
+          subprocess.run([sys.executable,"tests/verify.py",lib,folder],check=True)
           PY
+          uvx --from . looped-moe-cpu --slots 0 --port 31981 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 360); do
+            if curl -fs http://127.0.0.1:31981/health; then break; fi
+            kill -0 "$server"
+            sleep 1
+          done
+          python3 tests/smoke.py --port 31981
+          python3 benchmarks/bench_http.py --port 31981 --repeat 1 --out "$RUNNER_TEMP/measure.jsonl"
+          cat "$RUNNER_TEMP/measure.jsonl"

@@ -147,7 +147,7 @@ extern "C" bool n2_gemm(const ggml_compute_params *p,ggml_tensor *dst) {
         int valid=std::min(Rows,rows-Rows*r);
 #endif
         int i=0;
-#if defined(LOOPED_AVX2) && !defined(__AVXVNNI__)
+#if defined(LOOPED_AVX2) && !defined(__AVXVNNI__) && !defined(__AVX512VNNI__)
         for(;i+4<=n;i+=4)block<4>(s,dense.input+i,n,nb,dest+i*stride,stride,valid);
 #else
         for(;i+8<=n;i+=8)block<8>(s,dense.input+i,n,nb,dest+i*stride,stride,valid);

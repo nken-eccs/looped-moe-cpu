@@ -6,7 +6,7 @@
 // Four adjacent int8 values per output row. Only unsigned-by-signed
 // instructions require centering the weights at 128 and correcting the sum.
 namespace packed {
-#if defined(LOOPED_AVX512) || defined(__AVXVNNI__)
+#if defined(LOOPED_AVX512) || defined(__AVXVNNI__) || defined(__AVX512VNNI__)
 constexpr int center = 128;
 #else
 constexpr int center = 0;
@@ -41,6 +41,8 @@ inline Acc mac(Acc sum, Bytes w, int x) {
     const auto a = _mm256_set1_epi32(x);
 #if defined(__AVXVNNI__)
     return _mm256_dpbusd_avx_epi32(sum, w, a);
+#elif defined(__AVX512VNNI__)
+    return _mm256_dpbusd_epi32(sum, w, a);
 #else
     // Activations are in [-127,127]. Even for a -128 weight the largest
     // pair is 2*128*127, safely below maddubs' signed saturation bound.

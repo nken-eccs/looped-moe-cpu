@@ -4,7 +4,7 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
-set(LOOPED_BACKEND "" CACHE STRING "avx512, avx2, avx2-vnni or neon")
+set(LOOPED_BACKEND "" CACHE STRING "avx512, avx512vl, avx2, avx2-vnni or neon")
 set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
 set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
 set(GGML_BMI2 OFF CACHE BOOL "" FORCE)
@@ -27,7 +27,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(
         set(GGML_NATIVE ON CACHE BOOL "" FORCE)
         set(cpu_flags -march=native)
         set(cpu_def LOOPED_AVX512)
-    elseif(LOOPED_BACKEND MATCHES "^avx2(-vnni)?$")
+    elseif(LOOPED_BACKEND MATCHES "^(avx2(-vnni)?|avx512vl)$")
         set(GGML_AVX ON CACHE BOOL "" FORCE)
         set(GGML_AVX2 ON CACHE BOOL "" FORCE)
         set(GGML_FMA ON CACHE BOOL "" FORCE)
@@ -36,6 +36,10 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(
         if(LOOPED_BACKEND STREQUAL "avx2-vnni")
             set(GGML_AVX_VNNI ON CACHE BOOL "" FORCE)
             list(APPEND cpu_flags -mavxvnni)
+        elseif(LOOPED_BACKEND STREQUAL "avx512vl")
+            # Cascade Lake supports 256-bit VNNI with EVEX encoding but
+            # lacks the VBMI2 shifts used by the wider Trellis decoder.
+            list(APPEND cpu_flags -mavx512vl -mavx512vnni -mprefer-vector-width=256)
         endif()
         set(cpu_def LOOPED_AVX2)
     else()
@@ -76,8 +80,23 @@ if(NOT LOOPED_BACKEND STREQUAL "avx512")
         ggml_vec_soft_max_f32=fallback_soft_max)
     target_sources(engine PRIVATE reductions.cpp)
     if(APPLE)
-        set_property(SOURCE "${G}/src/ggml-cpu/ops.cpp" TARGET_DIRECTORY ggml-cpu
-            APPEND PROPERTY COMPILE_OPTIONS "-DLOOPED_ATTENTION_EXP" "-include"
+        # Match GCC's reference rounding in the online softmax. Its main
+        # recurrence uses FMA. The final zero-valued sink rounds twice.
+        # Build a private copy of the pinned translation unit, leaving the
+        # downloaded source and the tiled attention recurrence untouched.
+        set(ops "${G}/src/ggml-cpu/ops.cpp")
+        file(READ "${ops}" original)
+        string(REPLACE "S = S*ms + vs;\n" "S *= ms;\n            S += vs;\n" apple_ops "${original}")
+        if(apple_ops STREQUAL original)
+            message(FATAL_ERROR "Unexpected ggml attention implementation")
+        endif()
+        set(generated "${CMAKE_CURRENT_BINARY_DIR}/apple_ops.cpp")
+        file(WRITE "${generated}" "${apple_ops}")
+        set_source_files_properties("${ops}" TARGET_DIRECTORY ggml-cpu PROPERTIES HEADER_FILE_ONLY ON)
+        target_sources(ggml-cpu PRIVATE "${generated}")
+        target_include_directories(ggml-cpu PRIVATE "${G}/src/ggml-cpu")
+        set_property(SOURCE "${generated}" TARGET_DIRECTORY ggml-cpu APPEND PROPERTY
+            COMPILE_OPTIONS "-ffp-contract=on" "-DLOOPED_ATTENTION_EXP" "-include"
             "${CMAKE_CURRENT_SOURCE_DIR}/scalar_exp.hpp")
     endif()
 endif()

@@ -14,12 +14,21 @@ class Selection(unittest.TestCase):
         flags = runner.BACKENDS["avx512"]
         self.assertEqual(runner.select_backend("x86_64", flags, "auto"), "avx512")
         self.assertEqual(runner.select_backend("x86_64", flags, "avx2"), "avx2")
+        self.assertEqual(runner.select_backend("x86_64", flags - {"avx512_vbmi2"}, "auto"), "avx512vl")
+        self.assertEqual(runner.select_backend("x86_64", flags - {"avx512_vnni"}, "auto"), "avx2")
         for missing in avx:
             with self.assertRaises(SystemExit):
                 runner.select_backend("x86_64", flags - {missing}, "auto")
         for choice in ("neon", "avx2-vnni", "avx512"):
             with self.assertRaises(SystemExit):
                 runner.select_backend("x86_64", avx, choice)
+
+    @patch.object(runner.os, "sched_getaffinity", return_value=set(range(12)), create=True)
+    @patch.object(runner.os, "sysconf", side_effect=[4096, 8 << 20])
+    @patch.object(runner.Path, "read_text")
+    def test_container_limits(self, read, *_):
+        read.side_effect = [str(cpu // 2) for cpu in range(12)] + ["400000 100000", str(8 << 30)]
+        self.assertEqual(runner.linux_defaults(), (4, 0))
 
     def test_arm(self):
         flags = {"asimd", "asimddp"}
