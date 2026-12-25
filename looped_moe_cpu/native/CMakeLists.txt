@@ -75,6 +75,11 @@ if(NOT LOOPED_BACKEND STREQUAL "avx512")
         ggml_vec_dot_f16_f32=fallback_dot_f16_f32 ggml_vec_dot_f32=fallback_dot_f32
         ggml_vec_soft_max_f32=fallback_soft_max)
     target_sources(engine PRIVATE reductions.cpp)
+    if(APPLE)
+        set_property(SOURCE "${G}/src/ggml-cpu/ops.cpp" TARGET_DIRECTORY ggml-cpu
+            APPEND PROPERTY COMPILE_OPTIONS "-DLOOPED_ATTENTION_EXP" "-include"
+            "${CMAKE_CURRENT_SOURCE_DIR}/scalar_exp.hpp")
+    endif()
 endif()
 if(NOT APPLE)
     target_link_options(engine PRIVATE -Wl,-z,defs)

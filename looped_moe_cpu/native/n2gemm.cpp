@@ -1,4 +1,4 @@
-// Q8_0/F32 projection tiles, 16 output rows by up to 8 input vectors.
+// Q8_0/F32 projection tiles, one SIMD register of rows by up to 8 inputs.
 // Repack immutable weights once without changing the GGUF or its scales.
 #include "ggml-cpu-impl.h"
 #include <array>

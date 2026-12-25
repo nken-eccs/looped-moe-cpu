@@ -1,4 +1,4 @@
-name: CPU smoke test
+name: CPU checks
 
 on:
   workflow_dispatch:
@@ -35,6 +35,7 @@ jobs:
           set -eu
           test "$(uname -m)" = "${{ matrix.machine }}"
           if [ "$(uname)" = Darwin ]; then sysctl machdep.cpu.brand_string hw.memsize; else lscpu; fi
+          python3 -m unittest discover -s tests -p test_host.py
           uvx --from . looped-moe-cpu --slots 0 --backend "${{ matrix.backend }}" --port 31981 &
           server=$!
           trap 'kill "$server" 2>/dev/null || true' EXIT
@@ -52,6 +53,7 @@ jobs:
           N2_SLOTS: 0
         run: |
           set -eu
+          if [ "$(uname)" = Darwin ]; then export N2_THREADS=$(sysctl -n hw.perflevel0.physicalcpu); fi
           lib=$(uvx --from . looped-moe-cpu --backend "${{ matrix.backend }}" --build-verifier | tail -1)
           models="${XDG_CACHE_HOME:-$HOME/.cache}/looped-moe-cpu/models/60ea92be5326da0be6129c25b06f08b45128a06e"
           uv run --no-project --with . python tests/verify.py "$lib" "$models"

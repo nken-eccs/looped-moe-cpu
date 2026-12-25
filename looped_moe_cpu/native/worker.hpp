@@ -103,8 +103,10 @@ struct Worker {
                 if (j + 16 <= width)
                     lanes::store(v, capvec(lanes::load(v), cap));
                 else
+                    // The ten remaining vocabulary entries are scalar. Round
+                    // once from FP64 regardless of the host's tanhf version.
                     for (int b = 0; b < width - j; b++)
-                        v[b] = tanhf(v[b] * (1.f / cap)) * cap;
+                        v[b] = float(std::tanh(double(v[b] * (1.f / cap)))) * cap;
             }
             sync();
         }

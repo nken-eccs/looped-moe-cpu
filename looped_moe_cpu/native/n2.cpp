@@ -8,6 +8,7 @@
 #include "packed.hpp"
 #include <sys/mman.h>
 #include <vector>
+#include <utility>
 #include <array>
 #include <cstdlib>
 #include <cstdio>
@@ -97,7 +98,11 @@ struct Bank {
 #endif
     }
     void plan(const void* addr,int cols,int tokens,const int8_t *raw) {
+#if defined(LOOPED_AVX512)
         if (book!=raw) {lut.init(raw);book=raw;}
+#else
+        (void)raw;
+#endif
         if(!cap) return;
         int idx=0;
         while(idx<size && lev[idx].address!=addr) idx++;
@@ -160,6 +165,7 @@ struct Bank {
 static Bank bank;
 static n2::Book oldbook;
 
+#if defined(LOOPED_AVX512)
 struct Step { int lo,hi,shift; };
 struct Shifts {
     Step byrate[9][144];
@@ -172,7 +178,6 @@ struct Shifts {
     }
 };
 static const Shifts shifts;
-#if defined(LOOPED_AVX512)
 static inline void quantize(const float *x,n2::Activation *dst) {
     __m512 a=_mm512_load_ps(x),b=_mm512_load_ps(x+16),c=_mm512_load_ps(x+32),d=_mm512_load_ps(x+48);
     __m512 peak=_mm512_max_ps(_mm512_max_ps(_mm512_abs_ps(a),_mm512_abs_ps(b)),
