@@ -31,8 +31,8 @@ template <int N> static void check_pack() {
     }
 }
 
-static void check_dense() {
-    constexpr int n = 3, nb = 9, rows = Rows + 2, stride = nb * 34;
+template <int n> static void check_dense() {
+    constexpr int nb = 9, rows = Rows + 2, stride = nb * 34;
     char src[rows * stride];
     Input in[nb * n];
     Slab slabs[2 * nb];
@@ -55,6 +55,13 @@ static void check_dense() {
     block<n>(slabs, in, n, nb, out, rows, Rows);
     block<n>(slabs + nb, in, n, nb, out + Rows, rows, 2);
     check(out[n * rows] == 123.f, "vocabulary tail write");
+#if defined(LOOPED_NEON)
+    float streamed[n * rows + 1] = {};
+    streamed[n * rows] = 123.f;
+    stream_q8<n>(src, stride, in, nb, streamed, rows, Rows);
+    stream_q8<n>(src + Rows * stride, stride, in, nb, streamed + Rows, rows, 2);
+    check(!std::memcmp(streamed, out, sizeof out), "streaming vocabulary head");
+#endif
     for (int r = 0; r < rows; ++r) {
         for (int i = 0; i < n; ++i) {
             float sum = 0;
@@ -144,6 +151,69 @@ static void check_experts(int rate, int count) {
 }
 
 #if defined(LOOPED_SME)
+#include "ggml-cpu.h"
+
+// Exercise the actual team barriers, row scheduler, Auto/NEON choice and
+// mixed SME+NEON tail, independent of which implementation wins on this CPU.
+static void check_sme_team() {
+    constexpr int n = 35, rows = 1031, nb = 72, threads = 3;
+    std::vector<float> x(n * nb * 32), ref(rows * n), got(rows * n);
+    std::vector<int8_t> bytes(rows * nb * 34);
+    for (auto &v : x)
+        v = float(int(rng() % 3000) - 1500) / 600.f;
+    for (auto &v : bytes)
+        v = int(rng() % 256) - 128;
+    for (int i = 0; i < rows * nb; i++) {
+        const uint16_t scale = i % 2 ? 0xb128 : 0x2424;
+        std::memcpy(bytes.data() + i * 34, &scale, 2);
+    }
+    auto ctx = ggml_init({1 << 20, nullptr, true});
+    auto w = ggml_new_tensor_2d(ctx, GGML_TYPE_Q8_0, nb * 32, rows);
+    auto a = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, nb * 32, n);
+    auto y = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, rows, n);
+    w->data = bytes.data();
+    a->data = x.data();
+    y->src[0] = w;
+    y->src[1] = a;
+    auto opts = ggml_threadpool_params_default(threads);
+    auto pool = ggml_threadpool_new(&opts);
+    struct Job {
+        ggml_threadpool *pool;
+        ggml_tensor *y;
+    } job{pool, y};
+    auto run = [](ggml_tensor *, const ggml_tensor *, int id, int nth, void *data) {
+        auto &j = *static_cast<Job *>(data);
+        const ggml_compute_params p{id, nth, 0, nullptr, j.pool, false};
+        check(n2_gemm(&p, j.y), "Q8 team dispatch");
+    };
+    auto dummy = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 1);
+    float scratch = 0;
+    dummy->data = &scratch;
+    auto op = ggml_map_custom1_inplace(ctx, dummy, run, GGML_N_TASKS_MAX, &job);
+    auto graph = ggml_new_graph_custom(ctx, 8, false);
+    ggml_build_forward_expand(graph, op);
+    auto plan = ggml_graph_plan(graph, threads, pool);
+    std::vector<uint8_t> work(plan.work_size);
+    plan.work_data = work.data();
+    n2_gemm_config(1);
+    for (int pass = 0; pass < 3; pass++) {
+        auto &choice = panels.choices[1];
+        if (pass == 2)
+            choice.use = true;
+        std::fill(got.begin(), got.end(), 123.f);
+        y->data = pass ? got.data() : ref.data();
+        check(ggml_graph_compute(graph, &plan) == GGML_STATUS_SUCCESS, "Q8 team graph");
+        if (pass) {
+            check(choice.measured && !panels.mismatch.load(), "SME calibration");
+            check(!std::memcmp(got.data(), ref.data(), ref.size() * sizeof(float)), "Q8 mixed tail");
+        }
+    }
+    n2_gemm_config(0);
+    ggml_threadpool_free(pool);
+    ggml_free(ctx);
+    std::puts("PASS: three CPU workers, 35 tokens, 1031 rows, NEON, calibration and mixed tails");
+}
+
 static void check_sme() {
     panels.reset(true);
     if (!panels.supported) {
@@ -184,6 +254,7 @@ static void check_sme() {
                   "SME vs NEON, strides and tails");
         }
     }
+    check_sme_team();
     std::puts("PASS: 24 SME projection shapes, exact NEON results and untouched tails");
 }
 #endif
@@ -194,7 +265,11 @@ int main() {
 #endif
     check_pack<32>();
     check_pack<64>();
-    check_dense();
+    check_dense<1>();
+    check_dense<2>();
+    check_dense<3>();
+    check_dense<4>();
+    check_dense<5>();
     for (int rate = 4; rate <= 8; rate++)
         for (int count : {1, 2, 3})
             check_experts(rate, count);

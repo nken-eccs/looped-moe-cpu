@@ -412,7 +412,11 @@ struct Engine {
         plan.work_data = static_cast<uint8_t *>(workspace.data);
 #endif
         n2_setup(slots);
+#ifdef LOOPED_NEON
+        n2_gemm_config(slots == 0 ? 2 : 1);
+#else
         n2_gemm_config(1);
+#endif
     }
 };
 } // namespace n2cpu

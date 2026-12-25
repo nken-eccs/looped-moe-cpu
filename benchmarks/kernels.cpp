@@ -1,9 +1,11 @@
 // Standalone, single-worker timings for the same shapes as the native engine.
 // Uses deterministic synthetic weights. No model download or network access.
-#define main run_scalar_checks
-#include "../tests/kernels.cpp"
-#undef main
+#include "../looped_moe_cpu/native/n2.cpp"
+#include "../looped_moe_cpu/native/n2gemm.cpp"
 #include <chrono>
+#include <random>
+
+static std::mt19937 rng(91273);
 
 using Tick = std::chrono::steady_clock;
 template <class F> static double measure(F f, int rounds = 7) {
@@ -55,12 +57,12 @@ static void timed_experts(int rate, int count) {
     std::vector<uint32_t> words(rows * nt * nw);
     for (auto &v : words)
         v = rng();
-    std::vector<fast::I> cache(rows * groups * 16 / Rows);
+    alignas(64) static fast::I cache[rows * groups * 16 / Rows];
     std::vector<n2::Activation> inputs(count * groups);
     std::vector<float> out(count * rows), scales(rows, .001f);
     fast::Work w;
     w.count = count;
-    w.stored = cache.data();
+    w.stored = cache;
     for (int i = 0; i < count; i++)
         w.list[i] = {inputs.data() + i * groups, out.data() + i * rows};
     for (auto &a : inputs) {

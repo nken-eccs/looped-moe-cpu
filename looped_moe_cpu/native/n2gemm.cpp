@@ -57,7 +57,7 @@ struct Dense {
     Mat matrices[320]={};
     int count=0;
     Slab *current=nullptr;
-    bool fresh=false,enabled=false,head=true;
+    bool fresh=false,enabled=false,head=true,compact=false;
     void clear(){
         for (int i=0;i<count;i++) if(matrices[i].buf)munmap(matrices[i].buf,matrices[i].bytes);
         count=0;
@@ -128,6 +128,7 @@ extern "C" int n2_sme_status() {
 }
 extern "C" void n2_gemm_config(int enabled){
     dense.clear();
+    dense.compact=(enabled==2);
 #if defined(LOOPED_SME)
     panels.reset(enabled > 0);
 #endif
@@ -141,8 +142,13 @@ extern "C" bool n2_gemm(const ggml_compute_params *p,ggml_tensor *dst) {
         dst->nb[0]!=4||(w->ne[1]>3072&&(!dense.head||w->ne[1]!=200058))||w->ne[0]>4608||x->ne[1]>128||w->ne[0]%32!=0) return false;
     const int nb=w->ne[0]/32, rows=w->ne[1], n=x->ne[1];
     int tid=p->ith,nth=p->nth;
+#if defined(LOOPED_NEON)
+    const bool stream=dense.compact && rows==200058 && n>=1 && n<=5;
+#else
+    constexpr bool stream=false;
+#endif
     if(!tid){
-        dense.select(w->data,rows,nb);
+        if(!stream) dense.select(w->data,rows,nb);
         dense.ticket.store(nth,std::memory_order_relaxed);
     }
     int nr=(rows+Rows-1)/Rows, first=nr*tid/nth,last=nr*(tid+1)/nth;
@@ -153,6 +159,28 @@ extern "C" bool n2_gemm(const ggml_compute_params *p,ggml_tensor *dst) {
         dense.input[i].set(src+32*k);
     }
     ggml_barrier(p->threadpool);
+#if defined(LOOPED_NEON)
+    if (stream) {
+        constexpr int chunk = 64;
+        for(int job=tid;job*chunk<nr;job=dense.ticket.fetch_add(1,std::memory_order_relaxed)) {
+            const int hi=std::min(nr,(job+1)*chunk);
+            for(int r=job*chunk;r<hi;r++) {
+                auto src=static_cast<const char*>(w->data)+r*Rows*w->nb[1];
+                float *out=static_cast<float*>(dst->data)+r*Rows;
+                int valid=std::min(Rows,rows-r*Rows);
+                int stride=dst->nb[1]/sizeof(float);
+                switch(n) {
+                case 1: stream_q8<1>(src,w->nb[1],dense.input,nb,out,stride,valid); break;
+                case 2: stream_q8<2>(src,w->nb[1],dense.input,nb,out,stride,valid); break;
+                case 3: stream_q8<3>(src,w->nb[1],dense.input,nb,out,stride,valid); break;
+                case 4: stream_q8<4>(src,w->nb[1],dense.input,nb,out,stride,valid); break;
+                case 5: stream_q8<5>(src,w->nb[1],dense.input,nb,out,stride,valid); break;
+                }
+            }
+        }
+        return true;
+    }
+#endif
     if(!dense.current) return false;
 #if defined(LOOPED_SME)
     bool wide=panels.prepare(p,dense.current,dense.input,rows,n,nb,dense.fresh);
