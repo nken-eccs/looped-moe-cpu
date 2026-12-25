@@ -72,7 +72,9 @@ extern "C" int load_model(const char *path, const char *aux, int threads, int li
                     fputs(msg, stderr);
             },
             nullptr);
+#ifdef _OPENMP
         omp_set_dynamic(0);
+#endif
         auto e = std::make_unique<Engine>();
         e->init(path, aux, threads, slots, k);
         engine = std::move(e);
@@ -91,12 +93,11 @@ extern "C" int advance(const int *ids, int count, int pos) {
     for (int i = 0; i < count; i++)
         if (unsigned(ids[i]) >= V)
             return -3;
-#pragma omp parallel num_threads(e.threads)
-    {
-        Worker(e, count, pos).forward(ids, false);
+    e.parallel([&](int id, int nth) {
+        Worker(e, count, pos, id, nth).forward(ids, false);
         if (e.ahead)
-            Worker(e, count, pos).inject();
-    }
+            Worker(e, count, pos, id, nth).inject();
+    });
     e.position = pos + count;
     return choose(0);
 }
@@ -106,13 +107,11 @@ extern "C" int next_block(int anchor, int pos, int k, int *out) {
         return -1;
     auto &e = *engine;
     int ids[8] = {anchor}, keep = 0;
-#pragma omp parallel num_threads(e.threads)
-    {
-        int steps = k ? Worker(e, 1, pos).propose(anchor, k, ids + 1) : 0;
-#pragma omp barrier
-        Worker(e, steps + 1, pos).forward(ids, true);
-#pragma omp master
-        {
+    e.parallel([&](int id, int nth) {
+        int steps = k ? Worker(e, 1, pos, id, nth).propose(anchor, k, ids + 1) : 0;
+        ggml_barrier(e.team);
+        Worker(e, steps + 1, pos, id, nth).forward(ids, true);
+        if (!id) {
             out[8] = steps;
             for (int i = 0; i <= steps; i++) {
                 int token = choose(i);
@@ -125,10 +124,10 @@ extern "C" int next_block(int anchor, int pos, int k, int *out) {
                     break;
             }
         }
-#pragma omp barrier
+        ggml_barrier(e.team);
         if (e.ahead && keep > 0)
-            Worker(e, keep, pos).inject();
-    }
+            Worker(e, keep, pos, id, nth).inject();
+    });
     if (keep > 0)
         e.position += keep;
     return keep;

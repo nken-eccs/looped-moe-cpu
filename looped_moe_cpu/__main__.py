@@ -1,6 +1,7 @@
 """Fetch the pinned checkpoints, compile for this CPU, then start one local session."""
 
 import argparse
+import errno
 import os
 import platform
 import shutil
@@ -16,34 +17,63 @@ REPO = "nken1007/looped-moe-cpu-gguf"
 REV = "60ea92be5326da0be6129c25b06f08b45128a06e"
 CACHE = Path(os.getenv("XDG_CACHE_HOME", str(Path.home() / ".cache"))) / "looped-moe-cpu"
 LICENSE = "https://huggingface.co/" + REPO + "/blob/main/LICENSE"
-FEATURES = {
-    "avx2",
-    "avx512f",
-    "avx512dq",
-    "avx512bw",
-    "avx512vl",
-    "avx512_vnni",
-    "avx512_vbmi2",
-    "fma",
-    "f16c",
+X86 = {"avx2", "fma", "f16c", "sse4_2"}
+BACKENDS = {
+    "avx512": X86 | {"avx512f", "avx512dq", "avx512bw", "avx512vl", "avx512_vnni", "avx512_vbmi2"},
+    "avx2-vnni": X86 | {"avx_vnni"},
+    "avx2": X86,
+    "neon": {"asimd", "asimddp"},
 }
 
 
-def check_host():
-    if sys.platform != "linux" or platform.machine() not in ("x86_64", "amd64"):
-        raise SystemExit("This release requires x86-64 Linux.")
+def sysctl(key, fallback):
+    try:
+        return subprocess.check_output(
+            ["/usr/sbin/sysctl", "-n", key], stderr=subprocess.DEVNULL, text=True
+        ).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return fallback
+
+
+def select_backend(machine, flags, requested):
+    arm = machine in ("aarch64", "arm64")
+    if not arm and machine not in ("x86_64", "amd64"):
+        raise SystemExit(f"Unsupported CPU architecture: {machine}")
+    for backend, required in BACKENDS.items():
+        if (backend == "neon") != arm or requested not in ("auto", backend):
+            continue
+        if flags >= required:
+            return backend
+    target = requested if requested != "auto" else ("neon" if arm else "avx2")
+    missing = ", ".join(sorted(BACKENDS[target] - flags))
+    raise SystemExit(f"Unsupported CPU for {target}. Missing {missing}.")
+
+
+def check_host(requested):
+    machine = platform.machine().lower()
+    if sys.platform == "darwin":
+        if machine != "arm64":
+            raise SystemExit("macOS requires Apple Silicon. Run the arm64 version of uv outside Rosetta.")
+        backend = select_backend(machine, BACKENDS["neon"], requested)
+        host = platform.mac_ver()[0] + " " + sysctl("machdep.cpu.brand_string", "Apple Silicon")
+        cores = int(sysctl("hw.perflevel0.physicalcpu", "4"))
+        gib = int(sysctl("hw.memsize", "0")) >> 30
+        slots = 35 if gib >= 24 else 16 if gib >= 16 else 0
+        return backend, host, max(1, min(cores, 16)), slots
+    if sys.platform != "linux":
+        raise SystemExit("Use macOS on Apple Silicon or Linux on x86-64 or ARM64.")
     cpu = Path("/proc/cpuinfo").read_text().split("\n\n")[0]
     rows = dict(
-        (k.strip(), v.strip()) for k, v in (line.split(":", 1) for line in cpu.splitlines() if ":" in line)
+        (k.strip().lower(), v.strip())
+        for k, v in (line.split(":", 1) for line in cpu.splitlines() if ":" in line)
     )
-    flags = set(rows.get("flags", "").split())
-    missing = sorted(FEATURES - flags)
-    if missing:
-        raise SystemExit("Unsupported CPU. Missing " + ", ".join(missing))
+    flags = set(rows.get("flags", rows.get("features", "")).split())
+    backend = select_backend(machine, flags, requested)
     libc, version = platform.libc_ver()
-    if libc != "glibc" or tuple(map(int, version.split(".")[:2])) < (2, 35):
-        raise SystemExit("glibc >= 2.35 is required for the vector math kernels.")
-    return rows.get("model name", "x86_64") + " " + " ".join(sorted(flags)) + " " + version
+    if backend != "neon" and (libc != "glibc" or tuple(map(int, version.split(".")[:2])) < (2, 35)):
+        raise SystemExit("glibc >= 2.35 is required for the x86 vector math kernels.")
+    host = rows.get("model name", machine) + " " + " ".join(sorted(flags)) + " " + libc + version
+    return backend, host, 4, 35
 
 
 @contextmanager
@@ -56,23 +86,27 @@ def setup_lock(cache):
         yield
 
 
-def build_engine(cache, host, verify):
+def build_engine(cache, backend, host, verify):
     source = ROOT / "native"
-    digest = sha256((host + str(verify)).encode())
+    darwin = sys.platform == "darwin"
+    suffix = ".dylib" if darwin else ".so"
+    digest = sha256(repr((sys.platform, backend, host, verify)).encode())
     for f in sorted(source.iterdir()):
         if f.is_file():
             digest.update(f.name.encode())
             digest.update(f.read_bytes())
-    lib = cache / ("engine-" + digest.hexdigest()[:24] + ".so")
+    lib = cache / ("engine-" + digest.hexdigest()[:24] + suffix)
     if lib.is_file():
         return lib
 
     env = os.environ.copy()
     env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", "")
-    for tool in ("gcc", "g++", "cmake", "ninja"):
+    cc, cxx = ("clang", "clang++") if darwin else ("gcc", "g++")
+    tools = "Xcode Command Line Tools" if darwin else "GCC/G++ 12+"
+    for tool in (cc, cxx, "cmake", "ninja"):
         if not shutil.which(tool, path=env["PATH"]):
-            raise SystemExit(f"Missing {tool}. Install GCC/G++ 12+ and use uvx or run.sh.")
-    env["CC"], env["CXX"] = "gcc", "g++"
+            raise SystemExit(f"Missing {tool}. Install {tools} and use uvx or run.sh.")
+    env["CC"], env["CXX"] = cc, cxx
     print("Building the native CPU engine. This step is cached.", flush=True)
     with tempfile.TemporaryDirectory(prefix="compile-", dir=cache) as work:
         subprocess.run(
@@ -85,13 +119,14 @@ def build_engine(cache, host, verify):
                 "-G",
                 "Ninja",
                 "-DCMAKE_BUILD_TYPE=Release",
+                "-DLOOPED_BACKEND=" + backend,
                 "-DLOOPED_VERIFY=" + ("ON" if verify else "OFF"),
             ],
             check=True,
             env=env,
         )
         subprocess.run(["cmake", "--build", work, "--target", "engine", "-j", "2"], check=True, env=env)
-        os.replace(Path(work) / "engine.so", lib)
+        os.replace(Path(work) / ("engine" + suffix), lib)
     return lib
 
 
@@ -149,11 +184,13 @@ def integer(lo, hi):
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--port", type=integer(1, 65535), default=3000)
-    cli.add_argument("--threads", type=integer(1, 16), default=4)
+    cli.add_argument("--backend", choices=["auto", *BACKENDS], default="auto", help="CPU kernel selection")
+    cli.add_argument(
+        "--threads", type=integer(1, 16), help="worker count, defaults to Mac performance cores or 4"
+    )
     cli.add_argument(
         "--slots",
         type=integer(0, 40),
-        default=35,
         help="decoded expert cache budget, use 0 on low-memory machines",
     )
     cli.add_argument("--no-draft", action="store_true", help="disable speculative decoding")
@@ -164,13 +201,14 @@ def main():
     mode.add_argument("--build-verifier", action="store_true", help="build the offline test library")
     cli.add_argument("--max-tokens", type=integer(1, 512), default=128, help="output limit for --prompt")
     args = cli.parse_args()
-    host = check_host()
+    backend, host, threads, slots = check_host(args.backend)
+    threads = args.threads or threads
+    slots = args.slots if args.slots is not None else slots
+    print(f"CPU backend: {backend} | Threads: {threads} | Cache slots: {slots}", file=sys.stderr)
     cache = CACHE.expanduser().resolve()
-    os.environ.update(
-        N2_THREADS=str(args.threads), N2_SLOTS=str(args.slots), N2_DRAFT="0" if args.no_draft else "4"
-    )
+    os.environ.update(N2_THREADS=str(threads), N2_SLOTS=str(slots), N2_DRAFT="0" if args.no_draft else "4")
     with setup_lock(cache):
-        lib = build_engine(cache, host, args.build_verifier)
+        lib = build_engine(cache, backend, host, args.build_verifier)
         if args.build_only or args.build_verifier:
             print(lib)
             return
@@ -194,7 +232,7 @@ def main():
     try:
         serve(lib, models, args.port)
     except OSError as err:
-        if err.errno == 98:
+        if err.errno == errno.EADDRINUSE:
             raise SystemExit(f"Port {args.port} is busy. Use --port to select another.")
         raise
 

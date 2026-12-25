@@ -69,12 +69,12 @@ void Worker::layer(int physical, float *input, float *output, Stack &blocks, con
     for (int j = n * Heads * id / nth; j < n * Heads * (id + 1) / nth; j++) {
         auto y = bias + j * bins;
         for (int d = 0; d < extent; d += 16) {
-            __m512 sum = _mm512_setzero_ps();
+            lanes::F sum = lanes::zero();
             for (int a = 0; a < R; a++) {
-                auto v = _mm512_loadu_ps(w.relWeights.data() + a * 1024 + d);
-                sum = _mm512_add_ps(sum, _mm512_mul_ps(v, _mm512_set1_ps(r[j * R + a])));
+                auto v = lanes::load(w.relWeights.data() + a * 1024 + d);
+                sum = lanes::add(sum, lanes::mul(v, lanes::splat(r[j * R + a])));
             }
-            _mm512_storeu_ps(y + d, _mm512_sub_ps(sum, _mm512_set1_ps(sink[j])));
+            lanes::store(y + d, lanes::sub(sum, lanes::splat(sink[j])));
         }
         y[extent] = 0.f - sink[j];
     }
@@ -83,8 +83,8 @@ void Worker::layer(int physical, float *input, float *output, Stack &blocks, con
     probe("attn", att, n * Q);
     auto gate = mm(w.gate, in[0]);
     for (int j = id * 16; j < n * Q; j += 16 * nth) {
-        auto z = _mm512_mul_ps(_mm512_loadu_ps(att + j), sigmoid(_mm512_loadu_ps(gate + j)));
-        _mm512_storeu_ps(att + j, z);
+        auto z = lanes::mul(lanes::load(att + j), sigmoid(lanes::load(gate + j)));
+        lanes::store(att + j, z);
     }
     sync();
     float *a = convolve(mm(w.o, att), w.conv[2], 2 * K);
@@ -118,9 +118,9 @@ void Worker::layer(int physical, float *input, float *output, Stack &blocks, con
         alignas(64) float probs[128], rank[128];
         int order[128];
         for (int i = 0; i < 128; i += 16) {
-            const auto v = sigmoid(_mm512_loadu_ps(scores + t * 128 + i));
-            _mm512_store_ps(probs + i, v);
-            _mm512_store_ps(rank + i, _mm512_add_ps(v, _mm512_loadu_ps(fp(w.bias) + i)));
+            const auto v = sigmoid(lanes::load(scores + t * 128 + i));
+            lanes::store(probs + i, v);
+            lanes::store(rank + i, lanes::add(v, lanes::load(fp(w.bias) + i)));
         }
         std::iota(order, order + 128, 0);
         std::sort(order, order + 128, [&](int a, int b) { return rank[a] > rank[b]; });
@@ -156,9 +156,9 @@ void Worker::layer(int physical, float *input, float *output, Stack &blocks, con
     auto act = rows(8 * F);
     for (int j = id; j < n * 8; j += nth) {
         for (int i = 0; i < F; i += 16) {
-            auto u = _mm512_loadu_ps(gu + D * j + i), v = _mm512_loadu_ps(gu + D * j + F + i);
-            auto g = _mm512_mul_ps(capvec(u, 4.f), sigmoid(u));
-            _mm512_storeu_ps(act + j * F + i, _mm512_mul_ps(g, capvec(v, 25.f)));
+            auto u = lanes::load(gu + D * j + i), v = lanes::load(gu + D * j + F + i);
+            auto g = lanes::mul(capvec(u, 4.f), sigmoid(u));
+            lanes::store(act + j * F + i, lanes::mul(g, capvec(v, 25.f)));
         }
     }
     sync();
@@ -168,12 +168,12 @@ void Worker::layer(int physical, float *input, float *output, Stack &blocks, con
     for (int t = 0; t < n; t++) {
         auto y = dn + t * 8 * D;
         for (int j = id * 16; j < D; j += 16 * nth) {
-            auto z = _mm512_mul_ps(_mm512_loadu_ps(y + j), _mm512_set1_ps(weight[t * 8]));
+            auto z = lanes::mul(lanes::load(y + j), lanes::splat(weight[t * 8]));
             for (int f = 1; f < 8; f++) {
-                auto term = _mm512_mul_ps(_mm512_loadu_ps(y + j + f * D), _mm512_set1_ps(weight[t * 8 + f]));
-                z = _mm512_add_ps(z, term);
+                auto term = lanes::mul(lanes::load(y + j + f * D), lanes::splat(weight[t * 8 + f]));
+                z = lanes::add(z, term);
             }
-            _mm512_storeu_ps(mixed + t * D + j, z);
+            lanes::store(mixed + t * D + j, z);
         }
     }
     sync();

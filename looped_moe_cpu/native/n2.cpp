@@ -5,7 +5,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
-#include <immintrin.h>
+#include "packed.hpp"
 #include <sys/mman.h>
 #include <vector>
 #include <array>
@@ -14,7 +14,11 @@
 #include "trellis.hpp"
 
 namespace fast {
+#if defined(LOOPED_AVX512)
 using I = __m512i;
+#else
+using I = packed::Bytes;
+#endif
 constexpr int D = 2304;
 constexpr int E = 128;
 constexpr int NLAYERS = 24;
@@ -79,14 +83,18 @@ struct Bank {
             void *p=mmap(nullptr,length,PROT_READ|PROT_WRITE,MAP_ANONYMOUS|MAP_PRIVATE,-1,0);
             if (p==MAP_FAILED) cap=0;
             else {
-                madvise(p,length,MADV_HUGEPAGE);
+                lanes::hint(p,length);
                 arena=(char *)p;
                 bytes=length;
             }
         }
         enabled=slots>=0;
         trace=getenv("N2_PROFILE");
+#if defined(LOOPED_AVX512)
         direct=getenv("N2_DIRECT");
+#else
+        direct=true;
+#endif
     }
     void plan(const void* addr,int cols,int tokens,const int8_t *raw) {
         if (book!=raw) {lut.init(raw);book=raw;}
@@ -152,6 +160,19 @@ struct Bank {
 static Bank bank;
 static n2::Book oldbook;
 
+struct Step { int lo,hi,shift; };
+struct Shifts {
+    Step byrate[9][144];
+    Shifts(){
+        for(int r=4;r<=8;r++)for(int j=0;j<144;j++){
+            int end=(r&1)*16+(j+1)*r;
+            int k=(end-1)/32;
+            byrate[r][j]={32*k,32*(k?k-1:(144*r+31)/32-1),32*(k+1)-end};
+        }
+    }
+};
+static const Shifts shifts;
+#if defined(LOOPED_AVX512)
 static inline void quantize(const float *x,n2::Activation *dst) {
     __m512 a=_mm512_load_ps(x),b=_mm512_load_ps(x+16),c=_mm512_load_ps(x+32),d=_mm512_load_ps(x+48);
     __m512 peak=_mm512_max_ps(_mm512_max_ps(_mm512_abs_ps(a),_mm512_abs_ps(b)),
@@ -204,18 +225,6 @@ template<int H> static void prepare(const float *x, const float *sign,const floa
     for(int j=0;j<9*H/64;j++)quantize(z+64*j,dst+j);
 }
 
-struct Step { int lo,hi,shift; };
-struct Shifts {
-    Step byrate[9][144];
-    Shifts(){
-        for(int r=4;r<=8;r++)for(int j=0;j<144;j++){
-            int end=(r&1)*16+(j+1)*r;
-            int k=(end-1)/32;
-            byrate[r][j]={32*k,32*(k?k-1:(144*r+31)/32-1),32*(k+1)-end};
-        }
-    }
-};
-static const Shifts shifts;
 static inline I state(const uint32_t *src, const Step &s){
     return _mm512_shrdv_epi32(_mm512_loadu_si512(src+s.lo),_mm512_loadu_si512(src+s.hi),_mm512_set1_epi32(s.shift));
 }
@@ -297,6 +306,9 @@ static void product(const uint32_t *words,int rate,int nt,const float *scale,int
         for(int i=0;i<n;i++)_mm512_storeu_ps(w.list[i].output+r,_mm512_mul_ps(sum[i].f,factor));
     }
 }
+#else
+#include "slim_experts.hpp"
+#endif
 } // namespace fast
 
 // Opt-in for the single-context, serialized inference server only.
@@ -354,10 +366,16 @@ bool n2_experts(const ggml_compute_params *p,ggml_tensor *dst) {
         GGML_ASSERT(idx[1]>=4&&idx[1]<=8);
         #define CALL(M) (w.count==1?product<M,true>:product<M,false>)(words,idx[1],nt,sc,first,last,w)
         if(mode==0) CALL(0);
+#if defined(LOOPED_AVX512)
         else if(mode==1) CALL(1);
+#endif
         else CALL(2);
         #undef CALL
     }
+#if defined(LOOPED_AVX512)
     if(streamed)_mm_sfence();
+#else
+    (void)streamed;
+#endif
     return true;
 }

@@ -8,9 +8,11 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <immintrin.h>
+#include "packed.hpp"
 #include <sys/mman.h>
 namespace {
+#if defined(LOOPED_AVX512)
+constexpr int Rows=16;
 using I=__m512i;
 struct alignas(64) Slab {
     I w[8];
@@ -31,6 +33,9 @@ struct Input {
         _mm_storeu_si128((__m128i*)(v+4),_mm512_cvtepi32_epi8(v1));
     }
 };
+#else
+#include "slim_gemm.hpp"
+#endif
 struct Mat {const void *data;Slab *buf;size_t bytes;};
 struct Dense {
     alignas(64) std::atomic<int> ticket{0};
@@ -38,7 +43,7 @@ struct Dense {
     Mat matrices[320]={};
     int count=0;
     Slab *current=nullptr;
-    bool fresh=false,enabled=false,head=true,unary=true;
+    bool fresh=false,enabled=false,head=true;
     void clear(){
         for (int i=0;i<count;i++) if(matrices[i].buf)munmap(matrices[i].buf,matrices[i].bytes);
         count=0;
@@ -49,16 +54,17 @@ struct Dense {
         for(int i=0;i<count;i++)if(matrices[i].data==addr){current=matrices[i].buf;return;}
         current=nullptr;
         if(count>=320) return;
-        auto bytes=sizeof(Slab)*nb*((rows+15)/16);
+        auto bytes=sizeof(Slab)*nb*((rows+Rows-1)/Rows);
         auto p=mmap(nullptr,bytes,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
         if(p==MAP_FAILED) return;
-        madvise(p,bytes,MADV_HUGEPAGE);
+        lanes::hint(p,bytes);
         current=(Slab*)p;
         matrices[count++]={addr,current,bytes};
         fresh=true;
     }
 } dense;
 
+#if defined(LOOPED_AVX512)
 void transpose(const char *w,int stride,Slab *dest,int nb,int first,int last,int rows) {
     auto offset=_mm512_mullo_epi32(_mm512_set1_epi32(stride),_mm512_setr_epi32(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15));
     auto flip=_mm512_set1_epi8(-128);
@@ -94,11 +100,11 @@ template<int N> inline void block(const Slab* __restrict s,const Input* __restri
     }
     for(int i=0;i<N;i++) _mm512_mask_storeu_ps(out+i*stride,valid,sum[i]);
 }
+#endif
 } // anonymous
 extern "C" void n2_gemm_config(int enabled){
     dense.clear();
     dense.head=!getenv("N2_SKIP_HEAD");
-    dense.unary=enabled>0 && !getenv("N2_NO_UNARY");
     dense.enabled=(enabled>0 && !getenv("N2_NO_GEMM"));
 }
 extern "C" bool n2_gemm(const ggml_compute_params *p,ggml_tensor *dst) {
@@ -112,7 +118,7 @@ extern "C" bool n2_gemm(const ggml_compute_params *p,ggml_tensor *dst) {
         dense.select(w->data,rows,nb);
         dense.ticket.store(nth,std::memory_order_relaxed);
     }
-    int nr=(rows+15)/16, first=nr*tid/nth,last=nr*(tid+1)/nth;
+    int nr=(rows+Rows-1)/Rows, first=nr*tid/nth,last=nr*(tid+1)/nth;
     int begin=n*nb*tid/nth,end=n*nb*(tid+1)/nth;
     for(int i=begin;i<end;i++){
         int t=i% n,k=i/n;
@@ -134,10 +140,18 @@ extern "C" bool n2_gemm(const ggml_compute_params *p,ggml_tensor *dst) {
       for(int r=first;r<last;r++){
         auto s=dense.current+nb*r;
         int stride=dst->nb[1]/sizeof(float);
-        auto dest=(float*)dst->data+r*16;
+        auto dest=(float*)dst->data+r*Rows;
+#if defined(LOOPED_AVX512)
         __mmask16 valid=(1u<<std::min(16,rows-16*r))-1;
+#else
+        int valid=std::min(Rows,rows-Rows*r);
+#endif
         int i=0;
+#if defined(LOOPED_AVX2) && !defined(__AVXVNNI__)
+        for(;i+4<=n;i+=4)block<4>(s,dense.input+i,n,nb,dest+i*stride,stride,valid);
+#else
         for(;i+8<=n;i+=8)block<8>(s,dense.input+i,n,nb,dest+i*stride,stride,valid);
+#endif
         // 3 and 5 columns are common during speculative verification.
         // Process the tail in a single traversal of the weights.
         #define REMAINING(k) case k: block<k>(s,dense.input+i,n,nb,dest+i*stride,stride,valid); break
@@ -148,43 +162,6 @@ extern "C" bool n2_gemm(const ggml_compute_params *p,ggml_tensor *dst) {
         #undef REMAINING
       }
       if(!tile)break;
-    }
-    return true;
-}
-
-// glibc's vector math routines preserve the nonlinearities including their
-// saturation behavior. Distribute both long logit rows and short FFN rows.
-extern "C" __m512 _ZGVeN16v_tanhf(__m512);
-extern "C" __m512 _ZGVeN16v_expf(__m512);
-extern "C" bool n2_unary(const ggml_compute_params *p,ggml_tensor *dst){
-    const auto src=dst->src[0];
-    if(!dense.unary || dst->type!=GGML_TYPE_F32 || src->type!=GGML_TYPE_F32 ||
-       src->nb[0]!=4 || dst->nb[0]!=4 || !ggml_are_same_shape(src,dst))return false;
-    auto op=ggml_get_unary_op(dst);
-    if(op!=GGML_UNARY_OP_TANH && op!=GGML_UNARY_OP_SIGMOID)return false;
-    const auto off=[](const ggml_tensor *t,int r){
-        int i=r%t->ne[1],j=r/t->ne[1]%t->ne[2],k=r/(t->ne[1]*t->ne[2]);
-        return (float*)((char*)t->data+i*t->nb[1]+j*t->nb[2]+k*t->nb[3]);
-    };
-    const int n=dst->ne[0],nr=ggml_nrows(dst),chunks=(n+15)/16;
-    const int begin=nr*chunks*p->ith/p->nth,end=nr*chunks*(p->ith+1)/p->nth;
-    auto one=_mm512_set1_ps(1);
-    for(int idx=begin;idx<end;){
-        int r=idx/chunks,first=idx%chunks*16;
-        idx=std::min(end,(r+1)*chunks);
-        int last=std::min(n,(idx-r*chunks)*16);
-        auto x=off(src,r),y=off(dst,r);
-        int j=first;
-        if(op==GGML_UNARY_OP_TANH){
-            for(;j+16<=last;j+=16)_mm512_storeu_ps(y+j,_ZGVeN16v_tanhf(_mm512_loadu_ps(x+j)));
-            for(;j<last;j++)y[j]=tanhf(x[j]);
-        }else{
-            for(;j+16<=last;j+=16){
-                auto t=_ZGVeN16v_expf(_mm512_sub_ps(_mm512_setzero_ps(),_mm512_loadu_ps(x+j)));
-                _mm512_storeu_ps(y+j,_mm512_div_ps(one,_mm512_add_ps(one,t)));
-            }
-            for(;j<last;j++)y[j]=1.f/(1.f+expf(-x[j]));
-        }
     }
     return true;
 }

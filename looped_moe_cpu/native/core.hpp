@@ -1,7 +1,7 @@
 #pragma once
 // Single-request, fixed-shape runtime for the local Neutrino-2 checkpoints.
-// The GGUF reader and leaf CPU functions come from ggml. There is no llama
-// context, model loader, graph construction or graph scheduler on this path.
+// ggml supplies the GGUF reader, leaf CPU functions and worker pool.
+// No llama context or per-layer graph construction is needed.
 #include "ggml.h"
 #include "gguf.h"
 #include "ggml-cpu.h"
@@ -21,8 +21,10 @@ ggml_backend_buffer_type_t ggml_backend_cpu_repack_buffer_type();
 #include <stdexcept>
 #include <string>
 #include <vector>
-#include <immintrin.h>
+#include "vectors.hpp"
+#ifdef _OPENMP
 #include <omp.h>
+#endif
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/mman.h>
@@ -32,8 +34,6 @@ extern "C" void n2_setup(int);
 extern "C" bool n2_gemm(const ggml_compute_params *, ggml_tensor *);
 extern "C" void n2_gemm_config(int);
 bool n2_experts(const ggml_compute_params *, ggml_tensor *);
-extern "C" __m512 _ZGVeN16v_tanhf(__m512);
-extern "C" __m512 _ZGVeN16v_expf(__m512);
 extern "C" void ggml_vec_dot_f32(int, float *, size_t, const float *, size_t, const float *, size_t, int);
 extern "C" double ggml_vec_soft_max_f32(int, float *, const float *, float);
 
@@ -69,7 +69,7 @@ struct Mapping {
         if (p == MAP_FAILED)
             throw std::bad_alloc();
         data = p;
-        madvise(data, size, MADV_HUGEPAGE);
+        lanes::hint(data,size);
     }
 };
 struct Weights {
@@ -241,12 +241,12 @@ inline T view(void *data, int a, int b = 1, int c = 1, ggml_type type = F32) {
     t.nb[3] = c * t.nb[2];
     return t;
 }
-inline __m512 sigmoid(__m512 x) {
-    const auto one = _mm512_set1_ps(1);
-    return _mm512_div_ps(one, _mm512_add_ps(one, _ZGVeN16v_expf(_mm512_sub_ps(_mm512_setzero_ps(), x))));
+inline lanes::F sigmoid(lanes::F x) {
+    const auto one = lanes::splat(1);
+    return lanes::div(one, lanes::add(one, lanes::exp(lanes::sub(lanes::zero(), x))));
 }
-inline __m512 capvec(__m512 x, float c) {
-    return _mm512_mul_ps(_ZGVeN16v_tanhf(_mm512_mul_ps(x, _mm512_set1_ps(1.f / c))), _mm512_set1_ps(c));
+inline lanes::F capvec(lanes::F x, float c) {
+    return lanes::mul(lanes::tanh(lanes::mul(x, lanes::splat(1.f / c))), lanes::splat(c));
 }
 inline void normrow(float *y, const float *x, int dim, const float *w = nullptr, float eps = 1e-6f) {
     double sum = 0;
@@ -312,6 +312,31 @@ struct Engine {
     Memory mem;
     int threads = 4, position = 0, ahead = 0, prefix = 0;
     ggml_threadpool *team = nullptr;
+#ifndef _OPENMP
+    // A single persistent custom operation enlists the native ggml pool.
+    // Its barrier must have the same participant count as the leaf kernels.
+    ggml_context *dispatch_ctx = nullptr;
+    ggml_cgraph *dispatch_graph = nullptr;
+    ggml_cplan plan{};
+    void (*run)(void *, int, int) = nullptr;
+    void *job = nullptr;
+    static void dispatch(T *, const T *, int id, int count, void *arg) {
+        auto &e = *static_cast<Engine *>(arg);
+        e.run(e.job, id, count);
+    }
+#endif
+    template<class Fn> void parallel(Fn fn) {
+#ifdef _OPENMP
+#pragma omp parallel num_threads(threads)
+        { fn(omp_get_thread_num(), omp_get_num_threads()); }
+#else
+        run = [](void *data, int id, int count) { (*static_cast<Fn *>(data))(id, count); };
+        job = &fn;
+        if (ggml_graph_compute(dispatch_graph, &plan) != GGML_STATUS_SUCCESS)
+            std::abort();
+        job = nullptr;
+#endif
+    }
     static constexpr size_t ArenaBytes = 168 * MiB;
     Mapping scratch, workspace;
     alignas(64) float taps[4][Batch * D], markov[D], savedMarkov[D], logits[8 * V];
@@ -327,6 +352,9 @@ struct Engine {
             ggml_backend_buffer_free(b);
         if (team)
             ggml_threadpool_free(team);
+#ifndef _OPENMP
+        if (dispatch_ctx) ggml_free(dispatch_ctx);
+#endif
         n2_setup(-1);
         n2_gemm_config(0);
     }
@@ -371,6 +399,18 @@ struct Engine {
         team = ggml_threadpool_new(&opts);
         if (!team)
             throw std::bad_alloc();
+#ifndef _OPENMP
+        dispatch_ctx = ggml_init({MiB, nullptr, false});
+        if (!dispatch_ctx) throw std::bad_alloc();
+        dispatch_graph = ggml_new_graph_custom(dispatch_ctx, 8, false);
+        auto dummy = ggml_new_tensor_1d(dispatch_ctx, GGML_TYPE_F32, 1);
+        auto op = ggml_map_custom1_inplace(dispatch_ctx, dummy, dispatch, GGML_N_TASKS_MAX, this);
+        ggml_build_forward_expand(dispatch_graph, op);
+        plan = ggml_graph_plan(dispatch_graph, threads, team);
+        if (plan.work_size > workspace.size || plan.n_threads != threads)
+            throw std::runtime_error("Invalid CPU worker plan");
+        plan.work_data = static_cast<uint8_t *>(workspace.data);
+#endif
         n2_setup(slots);
         n2_gemm_config(1);
     }

@@ -8,12 +8,16 @@ struct Worker {
     P p;
     int id, nth, n, pos, visit = -1;
     size_t offset = 0;
-    Worker(Engine &engine, int count, int start)
-        : e(engine), id(omp_get_thread_num()), nth(omp_get_num_threads()), n(count), pos(start) {
+    Worker(Engine &engine, int count, int start, int index, int workers)
+        : e(engine), id(index), nth(workers), n(count), pos(start) {
         p = {id, nth, e.workspace.size, e.workspace.data, e.team, false};
     }
     void sync() {
+#ifdef _OPENMP
 #pragma omp barrier
+#else
+        ggml_barrier(e.team);
+#endif
     }
     template <typename U = float> U *alloc(size_t count) {
         size_t bytes = (count * sizeof(U) + 63) & ~size_t(63);
@@ -43,6 +47,23 @@ struct Worker {
         dst.op = GGML_OP_MUL_MAT;
         dst.src[0] = w;
         dst.src[1] = &x;
+#ifndef LOOPED_AVX512
+        // The reference prompt GEMM uses a single 16-wide accumulator.
+        // F32 control projections are small. Keep one row per work item.
+        if (w->type == F32 && count > 1 && w->ne[1] % 4 == 0 && w->ne[0] % 16 == 0) {
+            const int cols = w->ne[0], rows = w->ne[1];
+            for (int i = id; i < count * rows; i += nth) {
+                auto a = fp(w) + (i % rows) * cols;
+                auto b = input + (i / rows) * cols;
+                lanes::F z = lanes::zero();
+                for (int j = 0; j < cols; j += 16)
+                    z = lanes::madd(lanes::load(a+j), lanes::load(b+j), z);
+                output[i] = lanes::reduce(z);
+            }
+            sync();
+            return;
+        }
+#endif
         if (w->extra) {
             if (!ggml_cpu_extra_compute_forward(&p, &dst))
                 std::abort();
@@ -80,7 +101,7 @@ struct Worker {
                 int j = (t % chunks) * 16;
                 auto v = out + width * (t / chunks) + j;
                 if (j + 16 <= width)
-                    _mm512_storeu_ps(v, capvec(_mm512_loadu_ps(v), cap));
+                    lanes::store(v, capvec(lanes::load(v), cap));
                 else
                     for (int b = 0; b < width - j; b++)
                         v[b] = tanhf(v[b] * (1.f / cap)) * cap;
@@ -110,11 +131,11 @@ struct Worker {
             for (int b = 0; b < k; b++) {
                 if (q > 1 && k == 4) {
                     // Four rows use a single vector accumulator in the CPU GEMM.
-                    __m512 z = _mm512_setzero_ps();
+                    lanes::F z = lanes::zero();
                     for (int a = 0; a < D; a += 16)
-                        z = _mm512_fmadd_ps(_mm512_loadu_ps(v[b] + a), _mm512_loadu_ps(fp(queries) + D * j + a),
+                        z = lanes::madd(lanes::load(v[b] + a), lanes::load(fp(queries) + D * j + a),
                                             z);
-                    logits[b] = _mm512_reduce_add_ps(z);
+                    logits[b] = lanes::reduce(z);
                 } else
                     ggml_vec_dot_f32(D, logits + b, 0, v[b], 0, fp(queries) + D * j, 0, 1);
                 logits[b] *= 1.f / 48.f;
@@ -125,14 +146,14 @@ struct Worker {
                 coef[b] *= inv;
             float *y = out[j] + D * t;
             for (int a = 0; a < D; a += 16) {
-                __m512 s = _mm512_setzero_ps();
+                lanes::F s = lanes::zero();
                 // Four simultaneous message queries use the two-product
                 // reduction. Other shapes use scalar fused accumulation.
                 for (int b = 0; b < k; b++) {
-                    auto c = _mm512_set1_ps(coef[b]), z = _mm512_loadu_ps(v[b] + a);
-                    s = q == 4 ? _mm512_add_ps(s, _mm512_mul_ps(c, z)) : _mm512_fmadd_ps(c, z, s);
+                    auto c = lanes::splat(coef[b]), z = lanes::load(v[b] + a);
+                    s = q == 4 ? lanes::add(s, lanes::mul(c, z)) : lanes::madd(c, z, s);
                 }
-                _mm512_storeu_ps(y + a, s);
+                lanes::store(y + a, s);
             }
         }
         sync();
@@ -147,10 +168,10 @@ struct Worker {
         float *small = mm(w.down, z);
         float *gain = mm(w.gain, small), *forget = mm(w.forget, small);
         for (int i = id * 16; i < n * D; i += nth * 16) {
-            auto v = _mm512_loadu_ps(x + i);
-            auto a = _mm512_mul_ps(v, _ZGVeN16v_tanhf(_mm512_loadu_ps(forget + i)));
-            auto b = _mm512_mul_ps(_mm512_loadu_ps(msg + i), _ZGVeN16v_tanhf(_mm512_loadu_ps(gain + i)));
-            _mm512_storeu_ps(x + i, _mm512_add_ps(_mm512_sub_ps(v, a), b));
+            auto v = lanes::load(x + i);
+            auto a = lanes::mul(v, lanes::tanh(lanes::load(forget + i)));
+            auto b = lanes::mul(lanes::load(msg + i), lanes::tanh(lanes::load(gain + i)));
+            lanes::store(x + i, lanes::add(lanes::sub(v, a), b));
         }
         sync();
         offset = mark;
@@ -163,34 +184,31 @@ struct Worker {
         float *past = e.mem.state(visit) + base * History;
         const float norm = 1.f / sqrtf(dyn ? 9.f : 5.f);
         for (int i = (width / 16) * id / nth * 16; i < (width / 16) * (id + 1) / nth * 16; i += 16) {
-            auto col = [&](int t) -> __m512 {
+            auto col = [&](int t) -> lanes::F {
                 if (t < 0 && pos + t < 0)
-                    return _mm512_setzero_ps();
+                    return lanes::zero();
                 auto addr = t < 0 ? past + ((pos + t) % History) * width : x + t * width;
-                return _mm512_loadu_ps(addr + i);
+                return lanes::load(addr + i);
             };
             auto a = col(-3), b = col(-2), c = col(-1);
-            auto index = _mm512_setr_epi32(0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60);
-            auto coeff = fp(w) + i * 4;
-            __m512 weights[4];
-            for (int j = 0; j < 4; j++)
-                weights[j] = _mm512_i32gather_ps(index, coeff + j, 4);
+            lanes::F weights[4];
+            lanes::deinterleave(fp(w) + i * 4, weights);
             for (int t = 0; t < n; t++) {
                 auto d = col(t);
-                __m512 v = _mm512_mul_ps(a, weights[0]);
-                v = _mm512_fmadd_ps(b, weights[1], v);
-                v = _mm512_fmadd_ps(c, weights[2], v);
-                v = _mm512_fmadd_ps(d, weights[3], v);
+                lanes::F v = lanes::mul(a, weights[0]);
+                v = lanes::madd(b, weights[1], v);
+                v = lanes::madd(c, weights[2], v);
+                v = lanes::madd(d, weights[3], v);
                 if (dyn) {
                     float *lag = dyn + t * 32 + (i / H) * 4;
-                    v = _mm512_add_ps(v, _mm512_mul_ps(d, _mm512_set1_ps(lag[0])));
-                    v = _mm512_add_ps(v, _mm512_mul_ps(c, _mm512_set1_ps(lag[1])));
-                    v = _mm512_add_ps(v, _mm512_mul_ps(b, _mm512_set1_ps(lag[2])));
-                    v = _mm512_add_ps(v, _mm512_mul_ps(a, _mm512_set1_ps(lag[3])));
+                    v = lanes::add(v, lanes::mul(d, lanes::splat(lag[0])));
+                    v = lanes::add(v, lanes::mul(c, lanes::splat(lag[1])));
+                    v = lanes::add(v, lanes::mul(b, lanes::splat(lag[2])));
+                    v = lanes::add(v, lanes::mul(a, lanes::splat(lag[3])));
                 }
-                _mm512_storeu_ps(r + t * width + i, _mm512_mul_ps(_mm512_add_ps(v, d), _mm512_set1_ps(norm)));
+                lanes::store(r + t * width + i, lanes::mul(lanes::add(v, d), lanes::splat(norm)));
                 if (t >= n - History)
-                    _mm512_storeu_ps(past + ((pos + t) % History) * width + i, d);
+                    lanes::store(past + ((pos + t) % History) * width + i, d);
                 a = b;
                 b = c;
                 c = d;
