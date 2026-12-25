@@ -22,9 +22,4 @@ jobs:
           gg="$PWD/build/_deps/upstream-src/ggml"
           cmake --build build --target check_kernels bench_kernels -j 3
           ./build/check_kernels
-          flags=(-O3 -fno-strict-aliasing -std=c++17 -march=armv8.2-a+dotprod -mtune=apple-m1 -DNDEBUG -DLOOPED_NEON -I"$gg/include" -I"$gg/src" -I"$gg/src/ggml-cpu" -Wl,-dead_strip)
-          clang++ "${flags[@]}" prior/benchmarks/kernels.cpp -o baseline
-          for k in baseline build/bench_kernels build/bench_kernels baseline baseline build/bench_kernels build/bench_kernels baseline baseline build/bench_kernels build/bench_kernels baseline; do
-            echo "PROFILE $k"
-            ./$k
-          done
+          ./build/bench_kernels

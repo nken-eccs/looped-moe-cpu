@@ -8,22 +8,26 @@
 static std::mt19937 rng(91273);
 
 using Tick = std::chrono::steady_clock;
-template <class F> static double measure(F f, int rounds = 7) {
-    auto timed = [&](int reps) {
-        const auto begin = Tick::now();
-        for (int i = 0; i < reps; i++) {
-            f();
-            asm volatile("" ::: "memory");
+template <class F, class G> static double paired(F f, G g) {
+    auto timed=[&](auto fn, int count){
+        auto start=Tick::now();
+        for(int i=0; i<count;i++){
+            fn(); asm volatile("":::"memory");
         }
-        return std::chrono::duration<double, std::micro>(Tick::now() - begin).count() / reps;
+        return std::chrono::duration<double,std::micro>(Tick::now()-start).count()/count;
     };
-    double one = timed(1);
-    int repeats = std::max(1, std::min(128, int(8000 / std::max(1., one))));
-    std::vector<double> samples(rounds);
-    for (auto &sample : samples)
-        sample = timed(repeats);
-    std::sort(samples.begin(), samples.end());
-    return samples[rounds / 2];
+    timed(f,1); timed(g,1);
+    int reps=std::max(1,std::min(100,int(3000/timed(f,1))));
+    std::vector<double> x,y,z;
+    for(int i=0;i<33;i++){
+        double a,b;
+        if(i%2) {a=timed(f,reps);b=timed(g,reps);}
+        else {b=timed(g,reps);a=timed(f,reps);}
+        x.push_back(a);y.push_back(b);z.push_back(b/a);
+    }
+    std::sort(x.begin(),x.end());std::sort(y.begin(),y.end());std::sort(z.begin(),z.end());
+    std::printf("MEASURE %0.4f min %.4f p25 %.4f p75 %.4f med %.4f actual %.2f %.2f ",z[16],y[1]/x[1],z[8],z[24],y[16]/x[16],x[16],y[16]);
+    return z[16];
 }
 
 template <int N> static void timed_q8() {
@@ -43,7 +47,11 @@ template <int N> static void timed_q8() {
             v = float(int(rng() % 255) - 127);
         a.set(x);
     }
-    double us = measure([&] {
+    double us = paired([&] {
+        for (int r = 0; r < rows / Rows; r++)
+            block<N>(&s[r * nb], in.data(), N, nb, out.data() + r * Rows, rows, Rows);
+        asm volatile("" : : "r"(out.data()) : "memory");
+    },[&] {
         for (int r = 0; r < rows / Rows; r+=2)
             block_pair<N>(&s[r * nb], in.data(), N, nb, out.data() + r * Rows, rows);
         asm volatile("" : : "r"(out.data()) : "memory");
@@ -72,12 +80,17 @@ static void timed_experts(int rate, int count) {
         a.d = packed::pack<64>(values, a.x, a.bias);
     }
     for (int mode : {2, 1, 0}) {
-        if (rate != 6 && mode != 2)
+        if ((rate != 6 && mode == 0) || (count > 1 && mode != 0))
             continue;
         w.fill = mode == 1;
         auto fn = mode == 0 ? (count == 1 ? fast::product<0, true> : fast::product<0, false>)
                             : (count == 1 ? fast::product<2, true> : fast::product<2, false>);
-        double us = measure([&] {
+        auto alt = mode == 0 ? (count == 1 ? fast::reference<0,true> : fast::reference<0,false>)
+                             : (count == 1 ? fast::reference<2,true> : fast::reference<2,false>);
+        double us = paired([&] {
+            alt(words.data(),rate,nt,scales.data(),0,rows,w);
+            asm volatile("" : : "r"(out.data()) : "memory");
+        },[&] {
             fn(words.data(), rate, nt, scales.data(), 0, rows, w);
             asm volatile("" : : "r"(out.data()) : "memory");
         });
@@ -100,6 +113,7 @@ int main() {
     timed_q8<1>();
     timed_q8<2>();
     timed_q8<3>();
+    timed_q8<4>();
     timed_q8<5>();
     timed_q8<8>();
     return 0;

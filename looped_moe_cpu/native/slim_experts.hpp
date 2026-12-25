@@ -202,3 +202,73 @@ static void product(const uint32_t *words, int rate, int nt, const float *scale,
         std::abort();
     }
 }
+
+template <int rate, bool SINGLE>
+static void original(const uint32_t *words, int nt, const float *scale, int first, int last,
+                        const Work &w) {
+    constexpr int Width = lanes::width;
+    const int nw = (144 * rate + 31) / 32, n = SINGLE ? 1 : w.count;
+    lanes::Vec sum[SINGLE ? 1 : MAXBATCH];
+    for (int r = first; r < last; r += Width) {
+        for (int i = 0; i < n; i++)
+            sum[i] = lanes::broadcast(0.f);
+        for (int j = 0; j < nt; ++j) {
+            const uint32_t *tile = words + ((r / 32) * nt + j) * nw * 32 + r % 32;
+            for (int b = 0; b < 9; b++) {
+                const int g = 9 * j + b;
+                const size_t offset = (size_t(r / Width) * 9 * nt + g) * 16;
+                if constexpr (rate && SINGLE) {
+                    if (!w.fill) {
+                        const auto &a = w.list[0].input[g];
+                        const int start = (rate & 1) + b * rate, word = start / 2;
+                        auto first = tile + word * 32, prev = tile + (word ? word - 1 : nw - 1) * 32;
+                        auto seq = std::make_index_sequence<8>{};
+                        auto v = (start & 1) ? fused<rate, 16>(first, prev, a, seq)
+                                             : fused<rate, 0>(first, prev, a, seq);
+                        sum[0] = lanes::multiply_add(v, lanes::broadcast(a.d), sum[0]);
+                        continue;
+                    }
+                }
+                I decoded[16];
+                const I *codes;
+                if constexpr (rate == 0) {
+                    codes = w.stored + offset;
+                } else {
+                    decode<rate>(tile, b, decoded);
+                    if (w.fill)
+                        std::memcpy(w.stored + offset, decoded, sizeof(decoded));
+                    codes = decoded;
+                }
+                for (int i = 0; i < n; i++) {
+                    const auto &a = w.list[i].input[g];
+                    auto v = packed::dot<16>(codes, a.x, a.bias);
+                    sum[i] = lanes::multiply_add(v, lanes::broadcast(a.d), sum[i]);
+                }
+            }
+        }
+        auto factor = lanes::read(scale + r);
+        for (int i = 0; i < n; i++)
+            lanes::write(w.list[i].output + r, sum[i] * factor);
+    }
+}
+
+template <int MODE, bool SINGLE>
+static void reference(const uint32_t *words, int rate, int nt, const float *scale, int first, int last,
+                    const Work &w) {
+    if constexpr (MODE == 0)
+        return original<0, SINGLE>(words, nt, scale, first, last, w);
+    switch (rate) {
+    case 4:
+        return original<4, SINGLE>(words, nt, scale, first, last, w);
+    case 5:
+        return original<5, SINGLE>(words, nt, scale, first, last, w);
+    case 6:
+        return original<6, SINGLE>(words, nt, scale, first, last, w);
+    case 7:
+        return original<7, SINGLE>(words, nt, scale, first, last, w);
+    case 8:
+        return original<8, SINGLE>(words, nt, scale, first, last, w);
+    default:
+        std::abort();
+    }
+}
