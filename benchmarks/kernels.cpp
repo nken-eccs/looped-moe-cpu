@@ -44,8 +44,16 @@ template <int N> static void timed_q8() {
         a.set(x);
     }
     double us = measure([&] {
-        for (int r = 0; r < rows / Rows; r++)
+        for (int r = 0; r < rows / Rows; r++) {
+#if defined(LOOPED_NEON)
+            if constexpr (N <= 2) {
+                block_pair<N>(&s[r * nb], in.data(), N, nb, out.data() + r * Rows, rows);
+                ++r;
+                continue;
+            }
+#endif
             block<N>(&s[r * nb], in.data(), N, nb, out.data() + r * Rows, rows, Rows);
+        }
         asm volatile("" : : "r"(out.data()) : "memory");
     });
     std::printf("BENCH q8-%d %.2f us\n", N, us);

@@ -71,6 +71,29 @@ inline void block(const Slab *__restrict s, const Input *__restrict a, int step,
 }
 
 #if defined(LOOPED_NEON)
+
+// Process two slabs together so both dot products can reuse each
+// 32-byte input while the independent scale chains are in flight.
+template <int N>
+inline void block_pair(const Slab *__restrict s, const Input *__restrict a, int step, int nb,
+                       float *__restrict out, int stride) {
+    float32x4_t lo[N] = {}, hi[N] = {};
+    auto other = s + nb;
+    for (int k = 0; k < nb; ++k, a += step) {
+#pragma clang loop unroll(full)
+        for (int i = 0; i < N; ++i) {
+            auto x = packed::dot<8>(s[k].w, a[i].v, 0);
+            auto y = packed::dot<8>(other[k].w, a[i].v, 0);
+            lo[i] = vfmaq_f32(lo[i], vmulq_n_f32(s[k].d, a[i].d), x);
+            hi[i] = vfmaq_f32(hi[i], vmulq_n_f32(other[k].d, a[i].d), y);
+        }
+    }
+    for (int i = 0; i < N; ++i) {
+        vst1q_f32(out + i * stride, lo[i]);
+        vst1q_f32(out + i * stride + 4, hi[i]);
+    }
+}
+
 // The output head alone occupies 494.5 MiB after transposition. Without
 // an expert cache, stream its original 34-byte blocks directly. The four
 // integer lanes are summed before scaling, with no intermediate rounding.

@@ -113,9 +113,29 @@ inline lanes::Vec fused(const uint32_t *base, const uint32_t *prev, const n2::Ac
     return packed::convert(_mm256_add_epi32(low, high));
 #endif
 }
+#if defined(LOOPED_NEON)
+#include "neon_decode.hpp"
+#endif
 template <int rate, bool SINGLE>
 static void run_product(const uint32_t *words, int nt, const float *scale, int first, int last,
                         const Work &w) {
+#if defined(LOOPED_NEON)
+    if constexpr (rate && SINGLE) {
+        if (w.fill)
+            return neon_single<rate, true>(words, nt, scale, first, last, w);
+        if constexpr (rate != 4)
+            return neon_single<rate, false>(words, nt, scale, first, last, w);
+    }
+    if constexpr (!rate) {
+        if ((last - first) % 8 == 0) {
+            switch(w.count) {
+            case 1: return neon_cached<1>(nt, scale, first, last, w);
+            case 2: return neon_cached<2>(nt, scale, first, last, w);
+            case 3: return neon_cached<3>(nt, scale, first, last, w);
+            }
+        }
+    }
+#endif
     constexpr int Width = lanes::width;
     const int nw = (144 * rate + 31) / 32, n = SINGLE ? 1 : w.count;
     lanes::Vec sum[SINGLE ? 1 : MAXBATCH];

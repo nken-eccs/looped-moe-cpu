@@ -57,6 +57,27 @@ class Selection(unittest.TestCase):
                 backend, _, threads, budget = runner.check_host("auto")
             self.assertEqual((backend, threads, budget), ("neon", 6, slots))
 
+    @patch.object(runner.sys, "platform", "darwin")
+    def test_mac_helpers(self):
+        for cores, secondary, total, helpers in [
+            (4, 6, 10, 6),
+            (4, 4, 8, 4),
+            (14, 6, 20, 2),
+            (3, 0, 3, 0),
+            (4, 6, 4, 0),
+            (8, 8, 24, 6),
+            (4, "missing", 10, 0),
+        ]:
+            info = {"hw.perflevel1.physicalcpu": str(secondary), "hw.physicalcpu": str(total)}
+            with patch.object(runner, "sysctl", side_effect=info.get):
+                self.assertEqual(runner.mac_helpers(cores, None), helpers)
+                self.assertEqual(runner.mac_helpers(cores, cores), 0)
+
+    @patch.object(runner.sys, "platform", "linux")
+    def test_linux_threads(self):
+        with patch.object(runner, "sysctl", side_effect=AssertionError):
+            self.assertEqual(runner.mac_helpers(4, None), 0)
+
     @patch.object(runner.subprocess, "check_output")
     def test_mac_memory(self, output):
         output.return_value = (
@@ -83,14 +104,48 @@ class Benchmark(unittest.TestCase):
     def test_warmup_and_rates(self):
         from looped_moe_cpu.benchmark import run
 
-        chat = MagicMock(count=24, first=0.51, rate=4.25)
+        chat = MagicMock(count=24, first=0.51, rate=4.25, generation_tokens=17, generation_seconds=4.0)
         chat.lib.n2_sme_status.return_value = 2
+        chat.lib.n2_team_status.return_value = 1 + (2 << 2)
         stream = StringIO()
         with redirect_stdout(stream):
             run(chat, "neon")
         self.assertEqual(chat.stream.call_count, 6)
         self.assertIn("NEON and SME", stream.getvalue())
+        self.assertIn("prompt=primary, more misses=shared, more hits=untested", stream.getvalue())
         self.assertIn("Median generation 4.25 tok/s", stream.getvalue())
+        self.assertIn("Pooled generation 4.25 tok/s (51 tokens in 12.000 s)", stream.getvalue())
+
+    def test_count_excludes_warmup_and_first_token(self):
+        from looped_moe_cpu.benchmark import run
+
+        chat = MagicMock(count=256, first=0.5, seconds=10.5)
+        out = StringIO()
+        with redirect_stdout(out):
+            run(chat, "avx2", workload="count")
+        self.assertEqual([call.args[1] for call in chat.stream.call_args_list], [24, 256])
+        self.assertIn("Pooled generation 25.50 tok/s (255 tokens in 10.000 s)", out.getvalue())
+
+    def test_repetitions_pool_by_elapsed_time(self):
+        from looped_moe_cpu.benchmark import run
+
+        chat = MagicMock(first=0.5)
+        points = iter([(1, 1)] * 3 + [(2, 1), (2, 1), (10, 10)] * 2)
+
+        def stream(*args):
+            tokens, seconds = next(points)
+            chat.count = 1 + tokens
+            chat.generation_tokens, chat.generation_seconds = tokens, seconds
+            chat.rate = tokens / seconds
+            return ()
+
+        chat.stream.side_effect = stream
+        out = StringIO()
+        with redirect_stdout(out):
+            run(chat, "avx2", 2)
+        self.assertEqual(chat.stream.call_count, 9)
+        self.assertIn("Median generation 2.00 tok/s", out.getvalue())
+        self.assertIn("Pooled generation 1.17 tok/s (28 tokens in 24.000 s)", out.getvalue())
 
 
 if __name__ == "__main__":

@@ -56,6 +56,16 @@ template <int n> static void check_dense() {
     block<n>(slabs + nb, in, n, nb, out + Rows, rows, 2);
     check(out[n * rows] == 123.f, "vocabulary tail write");
 #if defined(LOOPED_NEON)
+    if constexpr (n <= 2) {
+        // The second slab has repeated padding rows. Compare every lane
+        // with the original kernel, including a non-unit output stride.
+        constexpr int pitch = 2 * Rows + 3;
+        float expected[n * pitch] = {}, got[n * pitch] = {};
+        block<n>(slabs, in, n, nb, expected, pitch, Rows);
+        block<n>(slabs + nb, in, n, nb, expected + Rows, pitch, Rows);
+        block_pair<n>(slabs, in, n, nb, got, pitch);
+        check(!std::memcmp(expected, got, sizeof got), "paired Q8 row groups");
+    }
     float streamed[n * rows + 1] = {};
     streamed[n * rows] = 123.f;
     stream_q8<n>(src, stride, in, nb, streamed, rows, Rows);
@@ -91,8 +101,8 @@ static int state_at(const uint32_t *tile, int row, int rate, int j) {
     return state;
 }
 
-static void check_experts(int rate, int count) {
-    constexpr int nt = 2, rows = 64, groups = nt * 9;
+template <int nt> static void check_experts(int rate, int count) {
+    constexpr int rows = 64, groups = nt * 9;
     const int nw = (144 * rate + 31) / 32;
     int8_t book[4096];
     for (auto &x : book)
@@ -102,8 +112,8 @@ static void check_experts(int rate, int count) {
     for (auto &v : words)
         v = rng();
     alignas(64) fast::I cache[rows * groups * 16 / Rows];
-    n2::Activation inputs[3][groups];
-    float out[3][rows], expected[3][rows], scales[rows];
+    n2::Activation inputs[5][groups];
+    float out[5][rows], expected[5][rows], scales[rows];
     fast::Work w;
     w.count = count;
     w.stored = cache;
@@ -259,6 +269,73 @@ static void check_sme() {
 }
 #endif
 
+#if defined(N2_EXPERT_TEAM) && defined(LOOPED_NEON)
+// Fill cache lines with a different tile size from the one that reads
+// them. This also covers the all-hit case on Macs with little physical RAM.
+static void check_expert_rows() {
+    constexpr int n = 5, nt = 2, rows = fast::D, groups = 9 * nt;
+    auto &bank = fast::bank;
+    bank.direct = true;
+    bank.nactive = n;
+    int32_t index[n * 2];
+    std::vector<uint32_t> words;
+    std::vector<float> scales(rows * n), output(rows * n * 3);
+    alignas(64) static fast::I storage[n][rows / 4 * groups * 16];
+    n2::Activation inputs[3][groups];
+    for (auto &x : inputs)
+        for (auto &a : x) {
+            for (auto &v : a.x)
+                v = int(rng());
+            a.bias = 0;
+            a.d = 0.125f;
+        }
+    for (auto &v : scales)
+        v = (rng() % 100 + 1) / 100.f;
+    for (int i = 0; i < n; ++i) {
+        int rate = i + 4;
+        index[2 * i] = int(words.size());
+        index[2 * i + 1] = rate;
+        words.resize(words.size() + rows * nt * ((144 * rate + 31) / 32));
+        bank.active[i] = i;
+        fast::Work &w = bank.task[i];
+        w.stored = storage[i];
+        w.count = 1 + i % 3;
+        for (int t = 0; t < w.count; ++t)
+            w.list[t] = {inputs[t], output.data() + (i * 3 + t) * rows};
+    }
+    for (auto &v : words)
+        v = rng();
+    auto run = [&](bool share, bool fill) {
+        std::fill(output.begin(), output.end(), 0.f);
+        for (int i = 0; i < n; ++i)
+            bank.task[i].fill = fill;
+        int tile = share ? 6 : 24;
+        int per = (rows / 16) / tile;
+        fast::ExpertRows task{index, words.data(), scales.data(), nt, tile, per, n * per};
+        bank.ticket.store(1);
+        if (share)
+            bank.helpers.publish(task);
+        task.drain(0);
+        if (share)
+            bank.helpers.finish();
+    };
+    run(false, true);
+    auto reference = output;
+    std::memset(storage, 0, sizeof storage);
+    bank.helpers.reset(2);
+    check(bank.helpers.enabled(), "helper startup");
+    run(true, true);
+    check(!std::memcmp(output.data(), reference.data(), output.size() * sizeof(float)), "shared fill");
+    for (bool shared : {false, true}) {
+        run(shared, false);
+        check(!std::memcmp(output.data(), reference.data(), output.size() * sizeof(float)), "cached team");
+    }
+    bank.helpers.reset(0);
+    bank.nactive = 0;
+    std::puts("PASS: shared Trellis fills and reads for rates 4-8");
+}
+#endif
+
 int main() {
 #if defined(LOOPED_SME)
     check_sme();
@@ -271,8 +348,13 @@ int main() {
     check_dense<4>();
     check_dense<5>();
     for (int rate = 4; rate <= 8; rate++)
-        for (int count : {1, 2, 3})
-            check_experts(rate, count);
+        for (int count : {1, 2, 3, 4, 5}) {
+            check_experts<2>(rate, count);
+            check_experts<4>(rate, count);
+        }
+#if defined(N2_EXPERT_TEAM) && defined(LOOPED_NEON)
+    check_expert_rows();
+#endif
     std::puts("PASS: activation packing, Q8 tails, signed extremes, Trellis rates 4-8 and cache reuse");
     return 0;
 }
