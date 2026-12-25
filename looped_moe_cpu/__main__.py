@@ -113,6 +113,19 @@ def mac_slots(gib, available):
     return min(slots, max(0, available - (8 << 30)) // slot_bytes)
 
 
+def mac_helpers(threads, explicit_threads):
+    # Keep the barrier-heavy parts on the primary cluster. Only expert row
+    # work may borrow cores from the second cluster, after a local trial.
+    if sys.platform != "darwin" or explicit_threads is not None:
+        return 0
+    try:
+        extra = int(sysctl("hw.perflevel1.physicalcpu", "0"))
+        total = int(sysctl("hw.physicalcpu", "0"))
+    except ValueError:
+        return 0
+    return max(0, min(extra, total - threads, 16 - threads, 6))
+
+
 def check_host(requested):
     machine = platform.machine().lower()
     if sys.platform == "darwin":
@@ -280,6 +293,7 @@ def main():
     mode.add_argument(
         "--benchmark", action="store_true", help="time three local prompts after warm-up and exit"
     )
+    cli.add_argument("--repeat", type=integer(1, 20), help="number of measured benchmark passes (1 to 20)")
     mode.add_argument("--prompt", help="answer a single question on stdout and exit")
     mode.add_argument("--build-only", action="store_true", help="compile without fetching weights")
     mode.add_argument("--build-verifier", action="store_true", help="build the offline test library")
@@ -290,16 +304,21 @@ def main():
         help="output limit for --prompt",
     )
     args = cli.parse_args()
+    if args.repeat is not None and not args.benchmark:
+        cli.error("--repeat requires --benchmark")
     backend, host, threads, slots = check_host(args.backend)
     threads = args.threads or threads
     slots = args.slots if args.slots is not None else slots
+    helpers = mac_helpers(threads, args.threads)
+    details = f" | Trial expert workers: {helpers}" if helpers else ""
     print(
-        f"CPU backend: {backend} | Threads: {threads} | Cache slots: {slots}",
+        f"CPU backend: {backend} | Threads: {threads} | Cache slots: {slots}{details}",
         file=sys.stderr,
     )
     cache = CACHE.expanduser().resolve()
     os.environ.update(
         N2_THREADS=str(threads),
+        N2_HELPERS=str(helpers),
         N2_SLOTS=str(slots),
         N2_DRAFT="0" if args.no_draft else "4",
     )
@@ -313,7 +332,9 @@ def main():
         from .benchmark import run
         from .model import Chat
 
-        run(Chat(lib, models), backend)
+        if sys.platform == "darwin":
+            print(f"Mac: {host} | {int(sysctl('hw.memsize', '0')) >> 30} GiB")
+        run(Chat(lib, models), backend, args.repeat or 1)
         return
     if args.prompt is not None:
         from threading import Event

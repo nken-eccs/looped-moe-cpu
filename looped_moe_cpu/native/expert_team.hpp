@@ -3,6 +3,9 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <mutex>
 #include <thread>
 #include <vector>

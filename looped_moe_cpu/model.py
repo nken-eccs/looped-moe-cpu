@@ -94,6 +94,8 @@ class Chat:
                 self.cache.extend(self.static)
         n = len(prompt)
         self.first = self.rate = None
+        self.generation_tokens = 0
+        self.generation_seconds = 0.0
         self.finish = "length"
         self.count = 0
         self.reused = len(self.cache)
@@ -160,4 +162,6 @@ class Chat:
 
         self.seconds = time.monotonic() - start
         if self.first is not None and last > self.first:
-            self.rate = (self.count - len(pending) - first_count) / (last - self.first)
+            self.generation_tokens = self.count - len(pending) - first_count
+            self.generation_seconds = last - self.first
+            self.rate = self.generation_tokens / self.generation_seconds
