@@ -291,7 +291,11 @@ def main():
     cli.add_argument("--model-dir", type=Path, help="use an existing local copy of the model repo")
     mode = cli.add_mutually_exclusive_group()
     mode.add_argument(
-        "--benchmark", action="store_true", help="time three local prompts after warm-up and exit"
+        "--benchmark",
+        nargs="?",
+        const="chat",
+        choices=("chat", "count"),
+        help="time three chat prompts or a 256-token counting task after warm-up",
     )
     cli.add_argument("--repeat", type=integer(1, 20), help="number of measured benchmark passes (1 to 20)")
     mode.add_argument("--prompt", help="answer a single question on stdout and exit")
@@ -334,7 +338,7 @@ def main():
 
         if sys.platform == "darwin":
             print(f"Mac: {host} | {int(sysctl('hw.memsize', '0')) >> 30} GiB")
-        run(Chat(lib, models), backend, args.repeat or 1)
+        run(Chat(lib, models), backend, args.repeat or 1, args.benchmark)
         return
     if args.prompt is not None:
         from threading import Event

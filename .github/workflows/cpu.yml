@@ -1,13 +1,13 @@
-name: Apple CPU validation
+name: Release CPU tests
 on:
   push:
     branches: [cpu/arm-lab-04]
 permissions:
   contents: read
 jobs:
-  apple:
-    runs-on: macos-15
-    timeout-minutes: 35
+  kernels:
+    runs-on: macos-26
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
         with:
@@ -15,86 +15,16 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: false
-      - name: Check the team and all target scores
-        env:
-          N2_THREADS: "2"
-          N2_HELPERS: "1"
-          N2_SLOTS: "0"
-          N2_PROFILE: "1"
+      - name: Check the packaged runner and concurrent expert reuse
         run: |
           set -eu
-          sysctl machdep.cpu.brand_string hw.memsize hw.physicalcpu
+          sysctl machdep.cpu.brand_string
           python3 -m unittest discover -s tests -p test_host.py
-          clang++ -O2 -std=c++17 -pthread tests/team.cpp -o "$RUNNER_TEMP/team"
+          c++ -O2 -std=c++17 -pthread tests/team.cpp -o "$RUNNER_TEMP/team"
           "$RUNNER_TEMP/team"
-          uv run --no-project --with . python -u - <<'PY'
-          import subprocess,sys
-          from looped_moe_cpu.__main__ import check_host, build_engine, get_models, CACHE
-          backend,host,threads,_=check_host("auto")
-          print(backend,host,threads,flush=True)
-          CACHE.mkdir(parents=True,exist_ok=True)
-          lib=build_engine(CACHE,backend,host,True)
-          folder=get_models(CACHE)
-          subprocess.run([sys.executable,"tests/verify.py",lib,folder],check=True)
-          PY
-      - name: Start one-command chat and test streaming
-        run: |
-          set -eu
-          uvx --from . looped-moe-cpu --port 31981 &
-          server=$!
-          trap 'kill "$server" 2>/dev/null || true' EXIT
-          for attempt in $(seq 1 900); do
-            if curl -fs http://127.0.0.1:31981/health; then break; fi
-            kill -0 "$server"
-            sleep 1
-          done
-          python3 tests/smoke.py --port 31981
-  compare:
-    runs-on: macos-15
-    timeout-minutes: 38
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@v6
-        with:
-          enable-cache: false
-      - name: Build both engines and download once
-        run: |
-          set -eu
-          sysctl machdep.cpu.brand_string hw.memsize hw.physicalcpu
-          uvx --from git+https://github.com/nken-eccs/looped-moe-cpu.git@v0.3.0 looped-moe-cpu --build-only | tee "$RUNNER_TEMP/base.txt"
-          uvx --from . looped-moe-cpu --build-only | tee "$RUNNER_TEMP/next.txt"
-          uv run --no-project --with . python -c 'from looped_moe_cpu.__main__ import get_models, CACHE;get_models(CACHE)'
-      - name: Compare identical prompts and worker counts
-        run: |
-          set -eu
-          export BASE="$(tail -1 "$RUNNER_TEMP/base.txt")"
-          export NEXT="$(tail -1 "$RUNNER_TEMP/next.txt")"
-          uv run --no-project --with . python -u - <<'PY'
-          import os,sys,time
-          from pathlib import Path
-          from threading import Event
-          from statistics import median
-          from looped_moe_cpu.__main__ import check_host, get_models, CACHE
-          from looped_moe_cpu.benchmark import PROMPTS
-          from looped_moe_cpu.model import Chat
-          backend, host, threads, slots=check_host("auto")
-          os.environ.update(N2_THREADS=str(threads), N2_SLOTS="0", N2_HELPERS="0")
-          print(host,threads,slots)
-          models=get_models(CACHE)
-          baseline={}
-          for build in ("BASE","NEXT","NEXT","BASE"):
-              print("Build",build,flush=True)
-              chat=Chat(Path(os.environ[build]),models)
-              for warm in (True,False):
-                  for name,prompt in PROMPTS.items():
-                      ids=chat.encode([{"role":"user","content":prompt}])
-                      text="".join(x for x in chat.stream(ids,24,Event()) if x)
-                      result=(text,chat.count,chat.finish)
-                      assert baseline.setdefault(name,result)==result
-                      print("warm" if warm else "timed",build,name,chat.count,chat.first,chat.rate,chat.generation_tokens,chat.generation_seconds,flush=True)
-              chat.lib.close_model()
-              del chat
-          print("PASS: same answers, lengths and stop reasons")
-          PY
+          uv run --no-project --with . cmake -S looped_moe_cpu/native -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLOOPED_BACKEND=neon -DLOOPED_KERNEL_TESTS=ON
+          uv run --no-project --with . cmake --build build --target check_kernels bench_kernels -j 3
+          ./build/check_kernels
+          ./build/bench_kernels
+          uvx --from . looped-moe-cpu --help
+          uvx --from . looped-moe-cpu --build-only

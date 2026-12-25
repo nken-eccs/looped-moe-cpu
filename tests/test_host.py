@@ -116,6 +116,16 @@ class Benchmark(unittest.TestCase):
         self.assertIn("Median generation 4.25 tok/s", stream.getvalue())
         self.assertIn("Pooled generation 4.25 tok/s (51 tokens in 12.000 s)", stream.getvalue())
 
+    def test_count_excludes_warmup_and_first_token(self):
+        from looped_moe_cpu.benchmark import run
+
+        chat = MagicMock(count=256, first=0.5, seconds=10.5)
+        out = StringIO()
+        with redirect_stdout(out):
+            run(chat, "avx2", workload="count")
+        self.assertEqual([call.args[1] for call in chat.stream.call_args_list], [24, 256])
+        self.assertIn("Pooled generation 25.50 tok/s (255 tokens in 10.000 s)", out.getvalue())
+
     def test_repetitions_pool_by_elapsed_time(self):
         from looped_moe_cpu.benchmark import run
 

@@ -89,9 +89,13 @@ class Chat:
         # The recurrent state can be reused only for an exact prefix.
         if len(self.cache) >= len(prompt) or self.cache != prompt[: len(self.cache)]:
             self.cache.clear()
-        if not self.cache and self.snapshot and prompt[: len(self.static)] == self.static:
-            if self.lib.restore_prefix() == len(self.static):
-                self.cache.extend(self.static)
+        if (
+            not self.cache
+            and self.snapshot
+            and prompt[: len(self.static)] == self.static
+            and self.lib.restore_prefix() == len(self.static)
+        ):
+            self.cache.extend(self.static)
         n = len(prompt)
         self.first = self.rate = None
         self.generation_tokens = 0
