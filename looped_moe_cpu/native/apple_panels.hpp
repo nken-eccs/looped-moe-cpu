@@ -116,10 +116,10 @@ struct ApplePanels {
 
     bool prepare(const ggml_compute_params *p, const Slab *s, const Input *a, int rows, int n, int nb,
                  bool fresh) {
-        if (!supported || n < 16 || rows < 128 || nb < 32 || p->nth > 16)
+        if (!supported || n < 16 || rows < 1024 || nb < 64 || p->nth > 16)
             return false;
         auto &choice = choices[n >= 128 ? 3 : n >= 64 ? 2 : n >= 32 ? 1 : 0];
-        if (choice.measured ? !choice.use : (fresh || rows < 1024 || nb < 64))
+        if (choice.measured ? !choice.use : fresh)
             return false;
         pack_inputs(a, n, nb, p->ith, p->nth);
         ggml_barrier(p->threadpool);

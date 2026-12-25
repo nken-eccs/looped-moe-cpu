@@ -116,6 +116,16 @@ template<int N> inline void block(const Slab* __restrict s,const Input* __restri
 }
 #endif
 } // anonymous
+extern "C" int n2_sme_status() {
+#if defined(LOOPED_SME)
+    for (const auto &choice : panels.choices)
+        if (choice.use)
+            return 2;
+    if (panels.supported)
+        return 1;
+#endif
+    return 0;
+}
 extern "C" void n2_gemm_config(int enabled){
     dense.clear();
 #if defined(LOOPED_SME)

@@ -1,7 +1,9 @@
 """Backend selection must fail before compilation on incompatible CPUs."""
 
 import unittest
-from unittest.mock import patch
+from contextlib import redirect_stdout
+from io import StringIO
+from unittest.mock import MagicMock, patch
 
 from looped_moe_cpu import __main__ as runner
 
@@ -10,9 +12,7 @@ class Selection(unittest.TestCase):
     def test_x86(self):
         avx = runner.X86
         self.assertEqual(runner.select_backend("x86_64", avx, "auto"), "avx2")
-        self.assertEqual(
-            runner.select_backend("x86_64", avx | {"avx_vnni"}, "auto"), "avx2-vnni"
-        )
+        self.assertEqual(runner.select_backend("x86_64", avx | {"avx_vnni"}, "auto"), "avx2-vnni")
         flags = runner.BACKENDS["avx512"]
         self.assertEqual(runner.select_backend("x86_64", flags, "auto"), "avx512")
         self.assertEqual(runner.select_backend("x86_64", flags, "avx2"), "avx2")
@@ -20,9 +20,7 @@ class Selection(unittest.TestCase):
             runner.select_backend("x86_64", flags - {"avx512_vbmi2"}, "auto"),
             "avx512vl",
         )
-        self.assertEqual(
-            runner.select_backend("x86_64", flags - {"avx512_vnni"}, "auto"), "avx2"
-        )
+        self.assertEqual(runner.select_backend("x86_64", flags - {"avx512_vnni"}, "auto"), "avx2")
         for missing in avx:
             with self.assertRaises(SystemExit):
                 runner.select_backend("x86_64", flags - {missing}, "auto")
@@ -30,9 +28,7 @@ class Selection(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 runner.select_backend("x86_64", avx, choice)
 
-    @patch.object(
-        runner.os, "sched_getaffinity", return_value=set(range(12)), create=True
-    )
+    @patch.object(runner.os, "sched_getaffinity", return_value=set(range(12)), create=True)
     @patch.object(runner.os, "sysconf", side_effect=[4096, 8 << 20])
     @patch.object(runner.Path, "read_text")
     def test_container_limits(self, read, *_):
@@ -53,7 +49,7 @@ class Selection(unittest.TestCase):
     @patch.object(runner.sys, "platform", "darwin")
     @patch.object(runner.platform, "machine", return_value="arm64")
     @patch.object(runner.platform, "mac_ver", return_value=("15.0", None, None))
-    @patch.object(runner, "available_mac_bytes", return_value=None)
+    @patch.object(runner, "available_mac_bytes", return_value=64 << 30)
     def test_apple(self, *_):
         for gib, slots in [(8, 0), (16, 20), (24, 52), (32, 88), (48, 128)]:
             info = {"hw.memsize": str(gib << 30), "hw.perflevel0.physicalcpu": "6"}
@@ -73,12 +69,28 @@ class Selection(unittest.TestCase):
         self.assertEqual(runner.mac_slots(16, 15 << 30), 20)
         output.return_value = "unknown"
         self.assertIsNone(runner.available_mac_bytes())
+        self.assertEqual(runner.mac_slots(16, None), 16)
+        self.assertEqual(runner.mac_slots(32, None), 35)
 
     @patch.object(runner.sys, "platform", "darwin")
     @patch.object(runner.platform, "machine", return_value="x86_64")
     def test_rosetta(self, *_):
         with self.assertRaisesRegex(SystemExit, "Rosetta"):
             runner.check_host("auto")
+
+
+class Benchmark(unittest.TestCase):
+    def test_warmup_and_rates(self):
+        from looped_moe_cpu.benchmark import run
+
+        chat = MagicMock(count=24, first=0.51, rate=4.25)
+        chat.lib.n2_sme_status.return_value = 2
+        stream = StringIO()
+        with redirect_stdout(stream):
+            run(chat, "neon")
+        self.assertEqual(chat.stream.call_count, 6)
+        self.assertIn("NEON and SME", stream.getvalue())
+        self.assertIn("Median generation 4.25 tok/s", stream.getvalue())
 
 
 if __name__ == "__main__":

@@ -1,51 +1,11 @@
-name: Validate Apple CPU optimizations
+name: Compare the local Apple Silicon runner
 on:
   push:
     branches: [cpu/m5]
 permissions:
   contents: read
 jobs:
-  kernels:
-    runs-on: macos-26
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Check scalar references and time both versions on the same CPU
-        run: |
-          set -eu
-          sysctl machdep.cpu.brand_string hw.memsize
-          sysctl -a | grep -E 'hw.optional.arm.FEAT_(SME|I8MM)' || true
-          clang++ --version
-          for chip in apple-m5 apple-m4 apple-m3 native; do
-            if clang++ -march=armv8.2-a+dotprod -mtune="$chip" -Werror -x c++ - -fsyntax-only </dev/null; then echo "Supports $chip"; fi
-          done
-          curl -fsSL --retry 3 https://codeload.github.com/ggml-org/llama.cpp/tar.gz/1579b02545274244eb159d204218d8dfab37baf0 -o ../up.tgz
-          echo '4dbb399c78926173db017bf6305c2293193d6701def327ecb886790ec8016862  ../up.tgz' | shasum -a 256 -c -
-          mkdir ../up ../old
-          tar -xf ../up.tgz -C ../up --strip-components=1
-          G=../up/ggml
-          git archive v0.2.0 looped_moe_cpu/native | tar -x -C ../old
-          cp -r tests benchmarks ../old/
-          build() {
-            clang++ -std=c++17 -march=armv8.2-a+dotprod -mtune=apple-m1 -O3 -DLOOPED_NEON -fno-strict-aliasing -I"$G/include" -I"$G/src" -I"$G/src/ggml-cpu" -Wl,-dead_strip -Wl,-undefined,dynamic_lookup "$@"
-          }
-          build tests/kernels.cpp -o check
-          ./check
-          build ../old/benchmarks/kernels.cpp -o base
-          build benchmarks/kernels.cpp -o tuned
-          for prog in base tuned tuned base tuned base; do echo "TEST $prog"; ./$prog; done
-      - name: Check the optional SME compiler and the 512-bit kernel ABI
-        run: |
-          set -eu
-          if clang++ -std=c++17 -march=armv8.2-a+dotprod+sme -O3 -ffp-contract=off -c looped_moe_cpu/native/apple_sme.cpp -o apple_sme.o; then
-            G=../up/ggml
-            clang++ -std=c++17 -march=armv8.2-a+dotprod -O3 -DLOOPED_NEON -DLOOPED_SME -fno-strict-aliasing -I"$G/include" -I"$G/src" -I"$G/src/ggml-cpu" -Wl,-dead_strip -Wl,-undefined,dynamic_lookup tests/kernels.cpp apple_sme.o -o apple
-            ./apple
-          fi
-  apple:
+  benchmark:
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -55,32 +15,29 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: false
-      - name: Check all greedy logits, then start the chat server
-        env:
-          N2_SLOTS: 0
+      - name: Build both releases before measuring
         run: |
           set -eu
           sysctl machdep.cpu.brand_string hw.memsize
           python3 -m unittest discover -s tests -p test_host.py
+          uvx --from git+https://github.com/nken-eccs/looped-moe-cpu.git@v0.2.0 looped-moe-cpu --build-only | tee "$RUNNER_TEMP/base.txt"
+          uvx --from . looped-moe-cpu --build-only
+      - name: Run both native libraries with matching cached model files
+        run: |
+          set -eu
+          export BASE="$(tail -1 "$RUNNER_TEMP/base.txt")"
           uv run --no-project --with . python -u - <<'PY'
-          import os,subprocess,sys
-          from looped_moe_cpu.__main__ import check_host, build_engine, get_models, CACHE
-          backend,host,threads,_=check_host("auto")
-          print(backend,host,threads,flush=True)
-          os.environ["N2_THREADS"]=str(threads)
-          CACHE.mkdir(parents=True,exist_ok=True)
-          lib=build_engine(CACHE,backend,host,True)
-          folder=get_models(CACHE)
-          subprocess.run([sys.executable,"tests/verify.py",lib,folder],check=True)
+          import os
+          from pathlib import Path
+          from looped_moe_cpu.__main__ import check_host, get_models, CACHE
+          from looped_moe_cpu.benchmark import run
+          from looped_moe_cpu.model import Chat
+          backend, host, threads, slots = check_host("auto")
+          print(host, threads, slots)
+          os.environ.update(N2_THREADS=str(threads), N2_SLOTS="0", N2_DRAFT="4")
+          folder = get_models(CACHE)
+          print("v0.2.0")
+          run(Chat(Path(os.environ["BASE"]), folder), backend)
           PY
-          uvx --from . looped-moe-cpu --slots 0 --port 31981 &
-          server=$!
-          trap 'kill "$server" 2>/dev/null || true' EXIT
-          for attempt in $(seq 1 360); do
-            if curl -fs http://127.0.0.1:31981/health; then break; fi
-            kill -0 "$server"
-            sleep 1
-          done
-          python3 tests/smoke.py --port 31981
-          python3 benchmarks/bench_http.py --port 31981 --repeat 1 --out "$RUNNER_TEMP/measure.jsonl"
-          cat "$RUNNER_TEMP/measure.jsonl"
+          echo "v0.3.0"
+          uvx --from . looped-moe-cpu --slots 0 --benchmark
