@@ -69,25 +69,15 @@ inline void pair_at(const uint32_t *base, const uint32_t *previous, I *w) {
     w[0] = _mm256_i32gather_epi32(lookup, _mm256_and_si256(first, mask), 4);
     w[1] = _mm256_i32gather_epi32(lookup, _mm256_and_si256(bits, mask), 4);
 #else
-    // Keep the address calculation in general registers. UBFX fetches
-    // both indices directly from the same window, including wrapped words.
-    auto get = [&](int i) {
-        uint64_t bits = lo[i];
+    int pairs[2][4];
+    for (int i = 0; i < 4; i++) {
+        uint32_t bits = lo[i] >> shift;
         if constexpr (shift + 16 + Rate > 32)
-            bits |= uint64_t(hi[i]) << 32;
-        return bits;
-    };
-    const auto x0 = get(0), x1 = get(1), x2 = get(2), x3 = get(3);
-    auto pack = [&](int pos) {
-        auto two = [&](uint64_t a, uint64_t b) {
-            uint32_t x = lookup[(a >> pos) & 65535];
-            uint32_t y = lookup[(b >> pos) & 65535];
-            return uint64_t(x) | (uint64_t(y) << 32);
-        };
-        return vreinterpretq_s8_u64(uint64x2_t{two(x0, x1), two(x2, x3)});
-    };
-    w[0] = pack(shift + Rate);
-    w[1] = pack(shift);
+            bits |= hi[i] << (32 - shift);
+        pairs[0][i] = lookup[(bits >> Rate) & 65535];
+        pairs[1][i] = lookup[bits & 65535];
+    }
+    std::memcpy(w, pairs, sizeof(pairs));
 #endif
 }
 template <int Rate, int Phase, size_t... Pair>
@@ -113,8 +103,14 @@ inline lanes::Vec fused(const uint32_t *base, const uint32_t *prev, const n2::Ac
         constexpr int j = decltype(index)::value;
         I codes[2];
         pair_at<Rate, Phase, j>(base, prev, codes);
+#if defined(LOOPED_NEON) && !defined(LOOPED_OLD_FUSE)
+        auto x = vreinterpretq_s8_s32(vld1q_s32(a.x + (j / 2) * 4));
+        low = vdotq_laneq_s32(low, codes[0], x, j % 2 * 2);
+        high = vdotq_laneq_s32(high, codes[1], x, j % 2 * 2 + 1);
+#else
         low = packed::mac(low, codes[0], a.x[j * 2]);
         high = packed::mac(high, codes[1], a.x[j * 2 + 1]);
+#endif
     };
     (add(std::integral_constant<int, J>{}), ...);
 #if defined(LOOPED_NEON)

@@ -44,6 +44,7 @@ template<int N> static void timed_q8() {
     double us = measure([&]{
         for (int r = 0; r < rows/Rows; r++)
             block<N>(&s[r*nb], in.data(), N, nb, out.data()+r*Rows, rows, Rows);
+        asm volatile("" : : "r"(out.data()) : "memory");
     });
     std::printf("BENCH q8-%d %.2f us\n",N,us);
 }
@@ -74,7 +75,7 @@ static void timed_experts(int rate, int count) {
         w.fill = mode == 1;
         auto fn = mode == 0 ? (count == 1 ? fast::product<0,true> : fast::product<0,false>)
                             : (count == 1 ? fast::product<2,true> : fast::product<2,false>);
-        double us = measure([&]{fn(words.data(),rate,nt,scales.data(),0,rows,w);});
+        double us = measure([&]{fn(words.data(),rate,nt,scales.data(),0,rows,w); asm volatile("" : : "r"(out.data()) : "memory");});
         std::printf("BENCH %s%d-%d %.2f us\n", mode==2 ? "unpack" : mode ? "fill" : "cached",rate,count,us);
     }
 }

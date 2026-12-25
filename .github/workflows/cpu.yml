@@ -36,4 +36,5 @@ jobs:
           ./check
           build ../old/benchmarks/kernels.cpp -o base
           build benchmarks/kernels.cpp -o tuned
-          for prog in base tuned tuned base; do echo "TEST $prog"; ./$prog; done
+          build -DLOOPED_OLD_FUSE benchmarks/kernels.cpp -o mixed
+          for prog in base tuned mixed mixed tuned base; do echo "TEST $prog"; ./$prog; done
