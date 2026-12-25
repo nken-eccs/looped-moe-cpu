@@ -151,4 +151,5 @@ int main() {
         for (int count : {1, 3})
             check_experts(rate, count);
     std::puts("PASS: activation packing, Q8 tails, signed extremes, Trellis rates 4-8 and cache reuse");
+    return 0;
 }

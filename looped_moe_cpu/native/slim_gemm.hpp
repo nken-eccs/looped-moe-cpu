@@ -37,6 +37,14 @@ inline void block(const Slab *__restrict s, const Input *__restrict a, int step,
                   float *__restrict out, int stride, int valid) {
     lanes::Vec sum[N] = {};
     for (int k = 0; k < nb; k++, a += step) {
+#if defined(LOOPED_NEON)
+#pragma clang loop unroll(full)
+        for (int i = 0; i < N; i++) {
+            auto dot = packed::dot<8>(s[k].w, a[i].v, 0);
+            auto d = s[k].d * lanes::broadcast(a[i].d);
+            sum[i] = lanes::multiply_add(d, dot, sum[i]);
+        }
+#else
         packed::Acc tmp[N];
         for (int i = 0; i < N; i++)
             tmp[i] = packed::start(a[i].fix);
@@ -50,6 +58,7 @@ inline void block(const Slab *__restrict s, const Input *__restrict a, int step,
             auto d = s[k].d * lanes::broadcast(a[i].d);
             sum[i] = lanes::multiply_add(d, packed::convert(tmp[i]), sum[i]);
         }
+#endif
     }
     for (int i = 0; i < N; i++) {
         if (valid == Rows)

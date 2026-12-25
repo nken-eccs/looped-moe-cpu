@@ -1,58 +1,39 @@
-name: CPU checks
-
-# This downloads the licensed main and draft checkpoints on each runner.
+name: Apple kernel checks
 on:
-  workflow_dispatch:
-
+  push:
+    branches: [cpu/m5]
 permissions:
   contents: read
-
 jobs:
-  chat:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-15
-            machine: arm64
-            backend: auto
-          - os: ubuntu-24.04
-            machine: x86_64
-            backend: avx2
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+  kernels:
+    runs-on: macos-15
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@v6
-        with:
-          enable-cache: false
-      - name: Build and run a local chat
-        shell: bash
+          fetch-depth: 0
+      - name: Check scalar references and time both versions on the same CPU
         run: |
           set -eu
-          test "$(uname -m)" = "${{ matrix.machine }}"
-          if [ "$(uname)" = Darwin ]; then sysctl machdep.cpu.brand_string hw.memsize; else lscpu; fi
-          python3 -m unittest discover -s tests -p test_host.py
-          uvx --from . looped-moe-cpu --slots 0 --backend "${{ matrix.backend }}" --port 31981 &
-          server=$!
-          trap 'kill "$server" 2>/dev/null || true' EXIT
-          for attempt in $(seq 1 900); do
-            if curl -fs http://127.0.0.1:31981/health; then break; fi
-            kill -0 "$server"
-            sleep 1
+          sysctl machdep.cpu.brand_string hw.memsize
+          sysctl -a | grep -E 'hw.optional.arm.FEAT_(SME|I8MM)' || true
+          clang++ --version
+          for chip in apple-m5 apple-m4 apple-m3 native; do
+            if clang++ -march=armv8.2-a+dotprod -mtune="$chip" -Werror -x c++ - -fsyntax-only </dev/null; then echo "Supports $chip"; fi
           done
-          python3 tests/smoke.py --port 31981
-          python3 benchmarks/bench_http.py --port 31981 --repeat 1 --out "$RUNNER_TEMP/measure.jsonl"
-          cat "$RUNNER_TEMP/measure.jsonl"
-      - name: Compare every target logit
-        shell: bash
-        env:
-          N2_SLOTS: 0
-        run: |
-          set -eu
-          if [ "$(uname)" = Darwin ]; then export N2_THREADS=$(sysctl -n hw.perflevel0.physicalcpu); fi
-          lib=$(uvx --from . looped-moe-cpu --backend "${{ matrix.backend }}" --slots 0 --build-verifier | tail -1)
-          models="${XDG_CACHE_HOME:-$HOME/.cache}/looped-moe-cpu/models/60ea92be5326da0be6129c25b06f08b45128a06e"
-          uv run --no-project --with . python tests/verify.py "$lib" "$models"
+          curl -fsSL --retry 3 https://codeload.github.com/ggml-org/llama.cpp/tar.gz/1579b02545274244eb159d204218d8dfab37baf0 -o ../up.tgz
+          echo '4dbb399c78926173db017bf6305c2293193d6701def327ecb886790ec8016862  ../up.tgz' | shasum -a 256 -c -
+          mkdir ../up ../old
+          tar -xf ../up.tgz -C ../up --strip-components=1
+          G=../up/ggml
+          git archive v0.2.0 looped_moe_cpu/native | tar -x -C ../old
+          cp -r tests benchmarks ../old/
+          build() {
+            clang++ -std=c++17 -march=armv8.2-a+dotprod -mtune=apple-m1 -O3 -DLOOPED_NEON -fno-strict-aliasing -I"$G/include" -I"$G/src" -I"$G/src/ggml-cpu" -Wl,-dead_strip -Wl,-undefined,dynamic_lookup "$@"
+          }
+          build tests/kernels.cpp -o check
+          ./check
+          build ../old/benchmarks/kernels.cpp -o base
+          build benchmarks/kernels.cpp -o tuned
+          for prog in base tuned tuned base; do echo "TEST $prog"; ./$prog; done

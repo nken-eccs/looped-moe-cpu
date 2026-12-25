@@ -20,6 +20,15 @@ inline Acc start(int) {
 inline Acc mac(Acc sum, Bytes w, int a) {
     return vdotq_s32(sum, w, vreinterpretq_s8_s32(vdupq_n_s32(a)));
 }
+// One vector load supplies all four activation lanes. Independent SDOT
+// chains hide integer latency without reordering the FP32 group sums.
+inline Acc four(Acc acc, const Bytes *w, const int *x) {
+    auto a = vreinterpretq_s8_s32(vld1q_s32(x));
+    acc = vdotq_laneq_s32(acc, w[0], a, 0);
+    acc = vdotq_laneq_s32(acc, w[1], a, 1);
+    acc = vdotq_laneq_s32(acc, w[2], a, 2);
+    return vdotq_laneq_s32(acc, w[3], a, 3);
+}
 inline lanes::Vec convert(Acc x) {
     return vcvtq_f32_s32(x);
 }
@@ -113,15 +122,20 @@ template <int Count> inline float pack(const float *p, int *out, int &bias) {
 
 template <int Words> inline lanes::Vec dot(const Bytes *w, const int *x, int bias) {
     Acc a = start(bias), b = start(0);
+#if defined(LOOPED_NEON)
+    static_assert(Words % 8 == 0);
+    for (int k = 0; k < Words; k += 8) {
+        a = four(a, w + k, x + k);
+        b = four(b, w + k + 4, x + k + 4);
+    }
+    return convert(vaddq_s32(a, b));
+#else
 #pragma GCC unroll 8
     for (int k = 0; k < Words; k += 2) {
         a = mac(a, w[k], x[k]);
         b = mac(b, w[k + 1], x[k + 1]);
     }
-#if defined(LOOPED_AVX2)
     return convert(_mm256_add_epi32(a, b));
-#else
-    return convert(vaddq_s32(a, b));
 #endif
 }
 #endif
