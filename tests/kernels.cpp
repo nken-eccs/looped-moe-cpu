@@ -347,6 +347,12 @@ int main() {
     check_dense<3>();
     check_dense<4>();
     check_dense<5>();
+#if defined(LOOPED_NEON)
+    fast::bank.compact = true;
+    for (int rate = 4; rate <= 8; ++rate)
+        check_experts<4>(rate, 1);
+    fast::bank.compact = false;
+#endif
     for (int rate = 4; rate <= 8; rate++)
         for (int count : {1, 2, 3, 4, 5}) {
             check_experts<2>(rate, count);

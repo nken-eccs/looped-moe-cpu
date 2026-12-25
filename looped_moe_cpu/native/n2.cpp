@@ -69,6 +69,7 @@ struct Bank {
     bool enabled=false;
     bool trace=false;
     bool direct=false;
+    bool compact=false;
     int bonus=0;
     int tile=24;
 #ifdef N2_EXPERT_TEAM
@@ -108,6 +109,7 @@ struct Bank {
         auto env = std::getenv("N2_HELPERS");
         helpers.reset(slots >= 0 && env ? std::clamp(std::atoi(env), 0, 6) : 0);
 #endif
+        compact = cap == 0;
         enabled=slots>=0;
         trace=getenv("N2_PROFILE");
 #if defined(LOOPED_AVX512)
