@@ -8,7 +8,7 @@ Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and Git. U
 
 | Platform | Requirements | Default workers |
 | --- | --- | --- |
-| macOS | Apple Silicon (including M5), native arm64 terminal, Xcode Command Line Tools (`xcode-select --install`) | Performance cores, up to 16 |
+| macOS | Apple Silicon (including M5), native arm64 terminal, Xcode Command Line Tools (`xcode-select --install`) | Primary cores and up to 6 optional expert workers, 16 total at most |
 | Linux x86-64 | AVX2, FMA, F16C, SSE4.2, glibc 2.35+, GCC/G++ 12+ with OpenMP | Available physical cores, up to 8 |
 | Linux ARM64 | ARMv8.2-A with NEON and integer dot products (`asimddp`), GCC/G++ 12+ | Available physical cores, up to 8 |
 
@@ -17,6 +17,8 @@ The launcher selects NEON on ARM. On Apple Silicon, it chooses the newest schedu
 Each expert cache slot needs up to 182.25 MiB. The launcher disables this cache below 16 GiB on Mac or 12 GiB on Linux. Linux starts at 12 slots and allows 35 from 15 GiB. It checks the cgroup v2 CPU and memory limits.
 
 ### Apple Silicon
+
+With automatic threading, the primary cores run the full model. On a Mac with a second CPU cluster, up to six extra workers can handle expert rows. macOS controls scheduling. The first eligible prompt and generation batches take a little longer to calibrate. The engine enables extra workers separately for prompts and two levels of expert cache reuse. Each requires bitwise agreement and more than 10% lower median time on the same projection. Idle helpers sleep. Set `--threads` to use a fixed team without these trials.
 
 On a supported chip such as M5, the launcher can build an extra CPU kernel using Arm Scalable Matrix Extension (SME). It checks the compiler, runtime and streaming width before use. For each prompt size range starting at 16, 32, 64 and 128 tokens, the engine compares a sample of real Q8 projections on all workers. It selects SME only when results match NEON bit for bit and the median tile time drops by more than 10%. Single-token generation and short batches use NEON. All paths use the same model files.
 
@@ -27,15 +29,19 @@ On a supported chip such as M5, the launcher can build an extra CPU kernel using
 | 32 GiB | 88 |
 | 48 GiB or more | 128 |
 
-At launch, the cache budget leaves 8 GiB of estimated available memory for the model and other work. If macOS memory statistics are unavailable the limits drop to 16 or 35 slots. Manual `--slots` overrides the budget. Reduce it if the system starts swapping. With zero slots, ARM64 reads the vocabulary projection directly from the GGUF during normal chat, saving about 495 MiB of private memory.
+At launch, the cache budget leaves 8 GiB of estimated available memory for the model and other work. If macOS memory statistics are unavailable the limits drop to 16 or 35 slots. Manual `--slots` overrides the budget. Reduce it if the system starts swapping. With zero slots, ARM64 reads the vocabulary projection directly from the GGUF during normal chat, saving about 495 MiB of private memory. It keeps the v0.3.0 Trellis bit reader and Q8 row traversal in this mode.
 
 ### Benchmark your CPU
 
 ```sh
-uvx --from git+https://github.com/nken-eccs/looped-moe-cpu.git@v0.3.0 looped-moe-cpu --benchmark
+uvx --from git+https://github.com/nken-eccs/looped-moe-cpu.git@v0.4.0 looped-moe-cpu --benchmark --repeat 3
 ```
 
-This option runs three built-in English prompts twice with a 24-token cap. The first pass warms the engine. The second reports time to first text and generation speed for each prompt and the median. It excludes startup, downloads and HTTP overhead. Close other instances before benchmarking.
+Close other instances first. This runs three English questions with a 24-token limit, then measures three passes. Omit `--repeat 3` for one measured pass. Each row shows time to first text and subsequent generation speed. The pooled rate divides all measured tokens by total generation time. It excludes the first text chunk, startup, downloads and HTTP overhead.
+
+On Mac, the report lists the chip, memory, prompt kernel and any expert worker trials. `shared` means the extra workers were selected for that workload. `primary` uses the main team. `untested` means the workload has not occurred yet.
+
+For a separate long decode test use `--benchmark count`. It warms up on 24 tokens, then counts upward with a 256-token limit (the model can stop early), timing from the first token until the stream ends. This uses the counting prompt from the public [Fermion CLI](https://pypi.org/project/fermion-research/0.3.33/). The published 17.3 tok/s CPU result has no matching public protocol. See [validation](VALIDATION.md#apple-silicon-in-v040).
 
 ## Local chat
 
@@ -46,7 +52,7 @@ Open [http://127.0.0.1:3000/](http://127.0.0.1:3000/) on the same machine. The s
 For a single answer, append `--prompt` to the startup command.
 
 ```sh
-uvx --from git+https://github.com/nken-eccs/looped-moe-cpu.git@v0.3.0 looped-moe-cpu --prompt 'What is a neutrino?'
+uvx --from git+https://github.com/nken-eccs/looped-moe-cpu.git@v0.4.0 looped-moe-cpu --prompt 'What is a neutrino?'
 ```
 
 ## Options
@@ -55,7 +61,9 @@ uvx --from git+https://github.com/nken-eccs/looped-moe-cpu.git@v0.3.0 looped-moe
 | --- | --- |
 | `--prompt 'What is a neutrino?'` | Print one answer and exit |
 | `--max-tokens 64` | Limit the terminal answer, default 128 and maximum 512 |
-| `--benchmark` | Run the local CPU benchmark and exit |
+| `--benchmark` | Measure short chat requests and exit |
+| `--benchmark count` | Measure a single-stream counting workload |
+| `--repeat 3` | Repeat the selected benchmark after warm-up, from 1 to 20 passes |
 | `--port 8080` | Change the local port from 3000 |
 | `--backend avx2` | Override automatic selection with `avx2`, `avx2-vnni`, `avx512vl`, `avx512` or `neon` |
 | `--threads 4` | Override the worker count, from 1 to 16 |
@@ -81,7 +89,7 @@ The server handles one request at a time. The 4,096-token context includes syste
 With Python 3.10+, venv and pip, you can also run from source. The script uses uv when available and otherwise installs into a local virtual environment.
 
 ```sh
-git clone --depth 1 --branch v0.3.0 https://github.com/nken-eccs/looped-moe-cpu.git && ./looped-moe-cpu/run.sh
+git clone --depth 1 --branch v0.4.0 https://github.com/nken-eccs/looped-moe-cpu.git && ./looped-moe-cpu/run.sh
 ```
 
 ## Engine and model

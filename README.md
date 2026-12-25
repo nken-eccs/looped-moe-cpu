@@ -10,7 +10,7 @@ Use [uv](https://docs.astral.sh/uv/), Git and one of the following [setups](USAG
 By downloading the model (6.17 GB), you accept the [Fermion Community License 1.1](https://huggingface.co/nken1007/looped-moe-cpu-gguf/blob/main/LICENSE).
 
 ```sh
-uvx --from git+https://github.com/nken-eccs/looped-moe-cpu.git@v0.3.0 looped-moe-cpu
+uvx --from git+https://github.com/nken-eccs/looped-moe-cpu.git@v0.4.0 looped-moe-cpu
 ```
 
 When you see `Chat ready`, open [http://127.0.0.1:3000](http://127.0.0.1:3000/).
