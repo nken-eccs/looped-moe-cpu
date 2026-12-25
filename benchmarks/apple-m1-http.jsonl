@@ -1,0 +1,3 @@
+{"rep":0,"name":"capital","prompt":47,"completion":7,"ttft":1.28165,"ms":152.2847,"seconds":2.1954,"text":"The capital of France is Paris.","finish":"stop"}
+{"rep":0,"name":"explain","prompt":49,"completion":24,"ttft":2.9034,"ms":388.5989,"seconds":11.8414,"text":"A neutrino is a tiny, invisible particle that zips through everything—even the Earth—without leaving a trace.","finish":"length"}
+{"rep":0,"name":"code","prompt":54,"completion":24,"ttft":5.30719,"ms":325.116,"seconds":12.7849,"text":"Here's a simple Python snippet to print the multiples of 3 from 1 through 100:\n\n```python","finish":"length"}

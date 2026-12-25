@@ -2,7 +2,7 @@
 
 ## Numerical checks
 
-On an AMD EPYC 9V74 with GCC 14.2 and `N2_SLOTS=0`, v0.1.1 matched all 195 reference vectors from v0.1.0. Both versions used the same English prompts and quantized weights.
+On an AMD EPYC 9V74 with GCC 14.2, four workers and `N2_SLOTS=0`, the AVX2 and AVX-512 paths each matched all 195 v0.1.0 reference vectors. Both used the same English prompts, tokenizer and quantized weights. The tests require identical FP32 bit patterns.
 
 | Test | Coverage | Matching vectors |
 | --- | --- | ---: |
@@ -21,7 +21,39 @@ N2_SLOTS=0 uv run --no-project --with . python tests/verify.py "$lib" "$models"
 N2_SLOTS=0 uv run --no-project --with . python tests/boundary.py "$lib" "$models"
 ```
 
-## HTTP benchmarks
+## CPU paths in v0.2.0
+
+All paths read the same packed GGUF values. The new kernels keep the FP32 reduction order, use signed dot products on NEON and correct the unsigned weight offset when using VNNI. AVX2 bounds each intermediate byte pair to prevent signed saturation. The scalar tests cover activation rounding, extreme signed values, vocabulary tails, all five Trellis rates and cached weights.
+
+The [Linux AVX2 job](https://github.com/nken-eccs/looped-moe-cpu/actions/runs/51733167895/job/159926658575) on an Intel Xeon Platinum 8573C and the [Apple Silicon job](https://github.com/nken-eccs/looped-moe-cpu/actions/runs/51734886269/job/159932127880) on a virtual Apple M1 each matched all 174 chat vectors. Both tested the launcher, downloads, web UI, HTTP responses and streaming.
+
+On the virtual M1 with macOS 15, three workers, 7 GiB of RAM and zero expert cache slots, [three HTTP requests](benchmarks/apple-m1-http.jsonl) had a median generation speed of 3.076 tok/s. Each prompt ran once with a 24-token limit. Performance on M5 has not been measured.
+
+We also tested Linux ARM64 and Haswell binaries under QEMU. A short three-decision check matched every logit on NEON, AVX2, AVX-512VL and AVX-512. The separate AVX-VNNI instruction encoding was compile-tested only.
+
+Use these commands from a checkout for the launcher and kernel tests. Choose `neon` on Apple Silicon or ARM64 Linux.
+
+```sh
+python3 -m unittest discover -s tests -p test_host.py
+uv run --no-project --with . cmake -S looped_moe_cpu/native -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLOOPED_BACKEND=avx2 -DLOOPED_KERNEL_TESTS=ON
+uv run --no-project --with . cmake --build build --target check_kernels -j 2
+./build/check_kernels
+```
+
+## AVX2 measurements
+
+We ran the [initial CPU port](https://github.com/nken-eccs/looped-moe-cpu/tree/42e116a70d0d2e88589b70000d295aa12190a61a) and the optimized AVX2 code on the same AMD EPYC 9V74 host. Both used four workers, speculative decoding, the verifier build and zero expert cache slots. After a warm-up, the HTTP client streamed the same three prompts three times each with a 24-token limit. All nine answers, token counts and stop reasons matched.
+
+| Metric | [Initial AVX2](benchmarks/avx2-initial.jsonl) | [Optimized AVX2](benchmarks/avx2-http.jsonl) |
+| --- | ---: | ---: |
+| Median time to first text | 2.194 s | 2.017 s |
+| Median generation speed | 3.487 tok/s | 3.740 tok/s |
+| Pooled generation speed | 3.493 tok/s | 3.951 tok/s |
+| Total time for nine requests | 65.030 s | 57.217 s |
+
+Run `python3 benchmarks/compare.py benchmarks/avx2-initial.jsonl benchmarks/avx2-http.jsonl` to reproduce this summary. Results depend on the CPU, thread count, cache and prompts.
+
+## HTTP benchmarks for v0.1.1
 
 Both the optimized llama.cpp baseline and Looped MoE CPU v0.1.1 used the same Neutrino-2 main and draft weights on an AMD EPYC 9V74 with 4 vCPUs, 16 GiB RAM and 4 threads. We disabled the decoded expert cache on both (`--slots 0`) to fit alongside an idle chat server. The default runner uses 35 slots.
 
