@@ -215,7 +215,7 @@ extern "C" bool n2_gemm(const ggml_compute_params *p,ggml_tensor *dst) {
 #if defined(LOOPED_NEON)
         // Process two complete groups of rows together on short batches.
         // Never cross a worker boundary or write into a partial last group.
-        if (n >= 1 && n <= 2 && r+1 < last && (r+2)*Rows <= rows) {
+        if (!dense.compact && n >= 1 && n <= 2 && r+1 < last && (r+2)*Rows <= rows) {
             if (n == 1) block_pair<1>(s, dense.input, n, nb, dest, stride);
             else block_pair<2>(s, dense.input, n, nb, dest, stride);
             ++r;

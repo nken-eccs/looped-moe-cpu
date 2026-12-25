@@ -123,8 +123,11 @@ static void run_product(const uint32_t *words, int nt, const float *scale, int f
     if constexpr (rate && SINGLE) {
         if (w.fill)
             return neon_single<rate, true>(words, nt, scale, first, last, w);
-        if constexpr (rate != 4)
-            return neon_single<rate, false>(words, nt, scale, first, last, w);
+        // Retain the original bit reader throughout zero-slot inference.
+        if constexpr (rate != 4) {
+            if (!bank.compact)
+                return neon_single<rate, false>(words, nt, scale, first, last, w);
+        }
     }
     if constexpr (!rate) {
         if ((last - first) % 8 == 0) {
