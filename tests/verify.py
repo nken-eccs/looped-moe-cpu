@@ -39,6 +39,8 @@ expected = {r["name"]: r for r in map(json.loads, (here / "reference.jsonl").rea
 if len(expected) != len(cases):
     raise ValueError("Incomplete reference")
 history, text = [], ""
+failures = []
+matched = 0
 for name, cap in cases:
     if name == "follow":
         history.extend(
@@ -68,8 +70,12 @@ for name, cap in cases:
         state=tokens,
         logits=scores,
     )
-    if row != expected[name]:
-        raise RuntimeError(f"{name} differs in {[k for k in row if row[k] != expected[name][k]]}")
+    reference = expected[name]
+    matched += sum(a == b for a, b in zip(scores, reference["logits"]))
+    if row != reference:
+        diff = [k for k in row if row[k] != reference[k]]
+        failures.append(f"{name} differs in {diff}")
+        print(failures[-1], flush=True)
     print(
         name,
         "prompt",
@@ -87,4 +93,7 @@ for name, cap in cases:
         flush=True,
     )
 total = sum(len(row["logits"]) for row in expected.values())
+if failures:
+    print(f"Bit-identical score vectors: {matched}/{total}")
+    raise RuntimeError(" | ".join(failures))
 print(f"PASS: {len(cases)} synthetic chat requests, {total} main-model score vectors")

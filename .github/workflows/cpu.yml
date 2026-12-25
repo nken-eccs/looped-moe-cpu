@@ -34,7 +34,7 @@ jobs:
         run: |
           set -eu
           test "$(uname -m)" = "${{ matrix.machine }}"
-          if [ "$(uname)" = Darwin ]; then sysctl machdep.cpu.brand_string; fi
+          if [ "$(uname)" = Darwin ]; then sysctl machdep.cpu.brand_string hw.memsize; else lscpu; fi
           uvx --from . looped-moe-cpu --slots 0 --backend "${{ matrix.backend }}" --port 31981 &
           server=$!
           trap 'kill "$server" 2>/dev/null || true' EXIT
@@ -44,3 +44,14 @@ jobs:
             sleep 1
           done
           python3 tests/smoke.py --port 31981
+          python3 benchmarks/bench_http.py --port 31981 --repeat 1 --out "$RUNNER_TEMP/measure.jsonl"
+          cat "$RUNNER_TEMP/measure.jsonl"
+      - name: Compare every target logit
+        shell: bash
+        env:
+          N2_SLOTS: 0
+        run: |
+          set -eu
+          lib=$(uvx --from . looped-moe-cpu --backend "${{ matrix.backend }}" --build-verifier | tail -1)
+          models="${XDG_CACHE_HOME:-$HOME/.cache}/looped-moe-cpu/models/60ea92be5326da0be6129c25b06f08b45128a06e"
+          uv run --no-project --with . python tests/verify.py "$lib" "$models"
