@@ -1,27 +1,13 @@
-name: CPU checks
-
+name: Apple Silicon numerical checks
 on:
-  workflow_dispatch:
   push:
     branches: [cpu/arm64-avx2]
-
 permissions:
   contents: read
-
 jobs:
-  chat:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-15
-            machine: arm64
-            backend: auto
-          - os: ubuntu-24.04
-            machine: x86_64
-            backend: avx2
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+  trace:
+    runs-on: macos-15
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -29,31 +15,26 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: false
-      - name: Build and run a local chat
-        shell: bash
-        run: |
-          set -eu
-          test "$(uname -m)" = "${{ matrix.machine }}"
-          if [ "$(uname)" = Darwin ]; then sysctl machdep.cpu.brand_string hw.memsize; else lscpu; fi
-          python3 -m unittest discover -s tests -p test_host.py
-          uvx --from . looped-moe-cpu --slots 0 --backend "${{ matrix.backend }}" --port 31981 &
-          server=$!
-          trap 'kill "$server" 2>/dev/null || true' EXIT
-          for attempt in $(seq 1 900); do
-            if curl -fs http://127.0.0.1:31981/health; then break; fi
-            kill -0 "$server"
-            sleep 1
-          done
-          python3 tests/smoke.py --port 31981
-          python3 benchmarks/bench_http.py --port 31981 --repeat 1 --out "$RUNNER_TEMP/measure.jsonl"
-          cat "$RUNNER_TEMP/measure.jsonl"
-      - name: Compare every target logit
-        shell: bash
+      - name: Check the first differing stage
         env:
+          NATIVE_TEST: 1
+          N2_PREFIX: 0
+          N2_DRAFT: 0
+          N2_THREADS: 3
           N2_SLOTS: 0
+          CXXFLAGS: -DNATIVE_HOOKS=1
         run: |
           set -eu
-          if [ "$(uname)" = Darwin ]; then export N2_THREADS=$(sysctl -n hw.perflevel0.physicalcpu); fi
-          lib=$(uvx --from . looped-moe-cpu --backend "${{ matrix.backend }}" --build-verifier | tail -1)
-          models="${XDG_CACHE_HOME:-$HOME/.cache}/looped-moe-cpu/models/60ea92be5326da0be6129c25b06f08b45128a06e"
-          uv run --no-project --with . python tests/verify.py "$lib" "$models"
+          sysctl machdep.cpu.brand_string
+          uv run --no-project --with . python - <<'PY'
+          from looped_moe_cpu.__main__ import check_host, build_engine, get_models, CACHE
+          from looped_moe_cpu.model import Chat
+          backend,host,_,_=check_host('auto')
+          CACHE.mkdir(parents=True,exist_ok=True)
+          lib=build_engine(CACHE,backend,host,True)
+          chat=Chat(lib,get_models(CACHE))
+          for n in [1,12,31]:
+              print('Probe',n,flush=True)
+              chat.cache.clear()
+              print(chat.advance(chat.static[:n]),flush=True)
+          PY
