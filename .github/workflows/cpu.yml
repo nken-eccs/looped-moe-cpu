@@ -1,4 +1,4 @@
-name: Apple kernel checks
+name: Validate Apple CPU optimizations
 on:
   push:
     branches: [cpu/m5]
@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   kernels:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
@@ -36,5 +36,51 @@ jobs:
           ./check
           build ../old/benchmarks/kernels.cpp -o base
           build benchmarks/kernels.cpp -o tuned
-          build -DLOOPED_OLD_FUSE benchmarks/kernels.cpp -o mixed
-          for prog in base tuned mixed mixed tuned base; do echo "TEST $prog"; ./$prog; done
+          for prog in base tuned tuned base tuned base; do echo "TEST $prog"; ./$prog; done
+      - name: Check the optional SME compiler and the 512-bit kernel ABI
+        run: |
+          set -eu
+          if clang++ -std=c++17 -march=armv8.2-a+dotprod+sme -O3 -ffp-contract=off -c looped_moe_cpu/native/apple_sme.cpp -o apple_sme.o; then
+            G=../up/ggml
+            clang++ -std=c++17 -march=armv8.2-a+dotprod -O3 -DLOOPED_NEON -DLOOPED_SME -fno-strict-aliasing -I"$G/include" -I"$G/src" -I"$G/src/ggml-cpu" -Wl,-dead_strip -Wl,-undefined,dynamic_lookup tests/kernels.cpp apple_sme.o -o apple
+            ./apple
+          fi
+  apple:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+      - name: Check all greedy logits, then start the chat server
+        env:
+          N2_SLOTS: 0
+        run: |
+          set -eu
+          sysctl machdep.cpu.brand_string hw.memsize
+          python3 -m unittest discover -s tests -p test_host.py
+          uv run --no-project --with . python -u - <<'PY'
+          import os,subprocess,sys
+          from looped_moe_cpu.__main__ import check_host, build_engine, get_models, CACHE
+          backend,host,threads,_=check_host("auto")
+          print(backend,host,threads,flush=True)
+          os.environ["N2_THREADS"]=str(threads)
+          CACHE.mkdir(parents=True,exist_ok=True)
+          lib=build_engine(CACHE,backend,host,True)
+          folder=get_models(CACHE)
+          subprocess.run([sys.executable,"tests/verify.py",lib,folder],check=True)
+          PY
+          uvx --from . looped-moe-cpu --slots 0 --port 31981 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 360); do
+            if curl -fs http://127.0.0.1:31981/health; then break; fi
+            kill -0 "$server"
+            sleep 1
+          done
+          python3 tests/smoke.py --port 31981
+          python3 benchmarks/bench_http.py --port 31981 --repeat 1 --out "$RUNNER_TEMP/measure.jsonl"
+          cat "$RUNNER_TEMP/measure.jsonl"

@@ -68,17 +68,24 @@ struct Bank {
     int bonus=0;
     int tile=24;
     alignas(64) std::atomic<int> ticket{0};
-    alignas(64) int count_per_tile=0;
     ~Bank() { if(arena) munmap(arena,bytes); }
     void init(int slots){
         if(arena) munmap(arena,bytes);
         arena=nullptr; bytes=0; size=0; next=0; book=nullptr;
         for(auto &l:lev) l=Level{};
-        cap=std::clamp(slots,0,40);
-        bonus=std::min(cap/2, getenv("N2_LOOP_BONUS")?std::clamp(atoi(getenv("N2_LOOP_BONUS")),0,18):8);
+        cap=std::clamp(slots,0,E);
+#if defined(LOOPED_NEON)
+        // The middle twelve banks serve three visits. The benefit of
+        // reserving extra slots for them drops as the cache fills up.
+        const int extra = cap >= 80 ? 4 : 12;
+        bonus=std::min({cap*3/4, E-cap, getenv("N2_LOOP_BONUS") ?
+                        std::clamp(atoi(getenv("N2_LOOP_BONUS")),0,18) : extra});
+#else
+        bonus=std::min({cap/2, E-cap, getenv("N2_LOOP_BONUS") ?
+                        std::clamp(atoi(getenv("N2_LOOP_BONUS")),0,18) : 8});
+#endif
         int split=getenv("N2_TILE")?atoi(getenv("N2_TILE")):24;
         tile=split>0 && (D/16)%split==0?split:24;
-        count_per_tile=(D/16)/tile;
         if(cap>0){
             size_t length=size_t(NLAYERS)*cap*D*(D+D/2);
             void *p=mmap(nullptr,length,PROT_READ|PROT_WRITE,MAP_ANONYMOUS|MAP_PRIVATE,-1,0);
@@ -123,11 +130,18 @@ struct Bank {
             ++size;
         }
         Level &l=lev[idx];
-        float decay=1.f/(1.f+tokens*(1.f/24.f));
+#if defined(LOOPED_NEON)
+        constexpr float horizon=12.f, keep=.55f, threshold=.76f;
+        constexpr int maxCount=4;
+#else
+        constexpr float horizon=24.f, keep=.65f, threshold=.75f;
+        constexpr int maxCount=7;
+#endif
+        float decay=1.f/(1.f+tokens*(1.f/horizon));
         for(auto &v:l.score)v*=decay;
         for(int i=0;i<nactive;i++) {
             int e=active[i];
-            l.score[e]+=std::min(7,task[e].count);
+            l.score[e]+=std::min(maxCount,task[e].count);
         }
         int order[E];
         std::copy_n(active,nactive,order);
@@ -141,7 +155,7 @@ struct Bank {
                 if(l.allocated<l.capacity) l.slot[e]=++l.allocated;
                 else {
                     int victim=-1;
-                    float cutoff=(l.score[e]-0.65f)*.75f;
+                    float cutoff=(l.score[e]-keep)*threshold;
                     for(int j=0;j<E;j++){
                         if(l.slot[j] && !task[j].count && l.score[j]<cutoff){
                             victim=j;cutoff=l.score[j];
@@ -155,6 +169,15 @@ struct Bank {
             }
             task[e].stored=(I *)(l.space+slot_bytes*(l.slot[e]-1));
         }
+#if defined(LOOPED_NEON)
+        // Start expensive cache misses first. Only the row work queue is
+        // sorted. Outputs still go to the original eight router positions.
+        auto cost=[&](int e) {
+            const Work &w=task[e];
+            return w.count + (w.fill ? 15 : w.stored ? 0 : 10);
+        };
+        std::sort(active, active+nactive, [&](int a,int b){ return cost(a)>cost(b); });
+#endif
         if(trace && idx==47 && cols==D/2){
             fprintf(stderr,"experts hit %ld/%ld new %ld\n",hits,requests,inserts);
             hits=requests=inserts=0;
@@ -356,11 +379,17 @@ bool n2_experts(const ggml_compute_params *p,ggml_tensor *dst) {
     // Every task owns whole output rows. Neither the order of the
     // accumulations nor the number of active experts is changed.
     bool streamed=false;
-    int groupsPerExpert=bank.count_per_tile;
+    int tile=bank.tile;
+#if defined(LOOPED_NEON)
+    // Subdivide the last expensive expert across the full performance cluster.
+    if (tile == 24 && bank.cap && tokens <= 5)
+        tile = p->nth <= 6 ? 12 : p->nth <= 12 ? 6 : 4;
+#endif
+    int groupsPerExpert=(D/16)/tile;
     int total=bank.nactive*groupsPerExpert;
     for(int job=p->ith;job<total;job=bank.ticket.fetch_add(1,std::memory_order_relaxed)){
         int i=job/groupsPerExpert;
-        int first=16*bank.tile*(job%groupsPerExpert), last=first+bank.tile*16;
+        int first=16*tile*(job%groupsPerExpert), last=first+tile*16;
         int e=bank.active[i];
         const auto &w=bank.task[e];
         auto idx=(const int32_t*)index->data+2*e;

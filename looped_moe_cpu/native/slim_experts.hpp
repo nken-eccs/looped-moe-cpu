@@ -103,14 +103,8 @@ inline lanes::Vec fused(const uint32_t *base, const uint32_t *prev, const n2::Ac
         constexpr int j = decltype(index)::value;
         I codes[2];
         pair_at<Rate, Phase, j>(base, prev, codes);
-#if defined(LOOPED_NEON) && !defined(LOOPED_OLD_FUSE)
-        auto x = vreinterpretq_s8_s32(vld1q_s32(a.x + (j / 2) * 4));
-        low = vdotq_laneq_s32(low, codes[0], x, j % 2 * 2);
-        high = vdotq_laneq_s32(high, codes[1], x, j % 2 * 2 + 1);
-#else
         low = packed::mac(low, codes[0], a.x[j * 2]);
         high = packed::mac(high, codes[1], a.x[j * 2 + 1]);
-#endif
     };
     (add(std::integral_constant<int, J>{}), ...);
 #if defined(LOOPED_NEON)

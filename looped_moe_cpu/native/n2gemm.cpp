@@ -10,6 +10,16 @@
 #include <cstdlib>
 #include "packed.hpp"
 #include <sys/mman.h>
+#if defined(LOOPED_SME)
+#include "apple_sme.hpp"
+#include <chrono>
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+#elif defined(__linux__)
+#include <sys/auxv.h>
+#include <asm/hwcap.h>
+#endif
+#endif
 namespace {
 #if defined(LOOPED_AVX512)
 constexpr int Rows=16;
@@ -35,6 +45,10 @@ struct Input {
 };
 #else
 #include "slim_gemm.hpp"
+#endif
+#if defined(LOOPED_SME)
+#include "apple_panels.hpp"
+ApplePanels panels;
 #endif
 struct Mat {const void *data;Slab *buf;size_t bytes;};
 struct Dense {
@@ -104,6 +118,9 @@ template<int N> inline void block(const Slab* __restrict s,const Input* __restri
 } // anonymous
 extern "C" void n2_gemm_config(int enabled){
     dense.clear();
+#if defined(LOOPED_SME)
+    panels.reset(enabled > 0);
+#endif
     dense.head=!getenv("N2_SKIP_HEAD");
     dense.enabled=(enabled>0 && !getenv("N2_NO_GEMM"));
 }
@@ -127,6 +144,9 @@ extern "C" bool n2_gemm(const ggml_compute_params *p,ggml_tensor *dst) {
     }
     ggml_barrier(p->threadpool);
     if(!dense.current) return false;
+#if defined(LOOPED_SME)
+    bool wide=panels.prepare(p,dense.current,dense.input,rows,n,nb,dense.fresh);
+#endif
     // A worker repacks and computes the same row block on first use.
     // Steal only large projections. Small matrices fit in cache already.
     const int tile=(nr>=1024?48:nb>=64 && nr>=64?8:0);
@@ -137,6 +157,7 @@ extern "C" bool n2_gemm(const ggml_compute_params *p,ggml_tensor *dst) {
           last=std::min(first+tile,nr);
       }
       if(dense.fresh)transpose((const char*)w->data,w->nb[1],dense.current,nb,first,last,rows);
+      int done=0;
       for(int r=first;r<last;r++){
         auto s=dense.current+nb*r;
         int stride=dst->nb[1]/sizeof(float);
@@ -146,7 +167,14 @@ extern "C" bool n2_gemm(const ggml_compute_params *p,ggml_tensor *dst) {
 #else
         int valid=std::min(Rows,rows-Rows*r);
 #endif
-        int i=0;
+#if defined(LOOPED_SME)
+        if(wide && r%4==0){
+            done = (r+4<=last && (r+4)*Rows<=rows && panels.multiply(tid,s,nb,n,dest,stride))
+                       ? n/16*16 : 0;
+            if(done==n){r+=3;continue;}
+        }
+#endif
+        int i=done;
 #if defined(LOOPED_AVX2) && !defined(__AVXVNNI__) && !defined(__AVX512VNNI__)
         for(;i+4<=n;i+=4)block<4>(s,dense.input+i,n,nb,dest+i*stride,stride,valid);
 #else

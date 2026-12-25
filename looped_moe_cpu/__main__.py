@@ -4,6 +4,7 @@ import argparse
 import errno
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -15,11 +16,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 REPO = "nken1007/looped-moe-cpu-gguf"
 REV = "60ea92be5326da0be6129c25b06f08b45128a06e"
-CACHE = Path(os.getenv("XDG_CACHE_HOME", str(Path.home() / ".cache"))) / "looped-moe-cpu"
+CACHE = (
+    Path(os.getenv("XDG_CACHE_HOME", str(Path.home() / ".cache"))) / "looped-moe-cpu"
+)
 LICENSE = "https://huggingface.co/" + REPO + "/blob/main/LICENSE"
 X86 = {"avx2", "fma", "f16c", "sse4_2"}
 BACKENDS = {
-    "avx512": X86 | {"avx512f", "avx512dq", "avx512bw", "avx512vl", "avx512_vnni", "avx512_vbmi2"},
+    "avx512": X86
+    | {"avx512f", "avx512dq", "avx512bw", "avx512vl", "avx512_vnni", "avx512_vbmi2"},
     "avx2-vnni": X86 | {"avx_vnni"},
     "avx512vl": X86 | {"avx512f", "avx512vl", "avx512_vnni"},
     "avx2": X86,
@@ -58,7 +62,9 @@ def linux_defaults():
     try:
         workers = len(
             {
-                Path(f"/sys/devices/system/cpu/cpu{i}/topology/thread_siblings_list").read_text().strip()
+                Path(f"/sys/devices/system/cpu/cpu{i}/topology/thread_siblings_list")
+                .read_text()
+                .strip()
                 for i in affinity
             }
         )
@@ -79,16 +85,54 @@ def linux_defaults():
     return max(1, min(workers, 8)), slots
 
 
+def available_mac_bytes():
+    # vm_stat includes file-backed pages that can be reclaimed. Avoid
+    # reserving the full decoded cache when other apps already use the RAM.
+    try:
+        stats = subprocess.check_output(
+            ["/usr/bin/vm_stat"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            env={"LC_ALL": "C"},
+            timeout=2,
+        )
+        size = int(re.search(r"page size of (\d+) bytes", stats)[1])
+        pages = sum(
+            int(re.search(rf"Pages {key}:\s+(\d+)", stats)[1])
+            for key in ("free", "inactive", "speculative")
+        )
+        return size * pages
+    except (OSError, TypeError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
+def mac_slots(gib, available):
+    if gib < 16:
+        return 0
+    # 182.25 MiB per slot. Reserve space for the GGUF pages, the
+    # repacked projections, the context, macOS and other applications.
+    slots = 128 if gib >= 48 else 88 if gib >= 32 else 52 if gib >= 24 else 20
+    if available is not None:
+        slots = min(slots, max(0, available - (8 << 30)) // 191102976)
+    return slots
+
+
 def check_host(requested):
     machine = platform.machine().lower()
     if sys.platform == "darwin":
         if machine != "arm64":
-            raise SystemExit("macOS requires Apple Silicon. Run the arm64 version of uv outside Rosetta.")
+            raise SystemExit(
+                "macOS requires Apple Silicon. Run the arm64 version of uv outside Rosetta."
+            )
         backend = select_backend(machine, BACKENDS["neon"], requested)
-        host = platform.mac_ver()[0] + " " + sysctl("machdep.cpu.brand_string", "Apple Silicon")
+        host = (
+            platform.mac_ver()[0]
+            + " "
+            + sysctl("machdep.cpu.brand_string", "Apple Silicon")
+        )
         cores = int(sysctl("hw.perflevel0.physicalcpu", "4"))
         gib = int(sysctl("hw.memsize", "0")) >> 30
-        slots = 35 if gib >= 24 else 16 if gib >= 16 else 0
+        slots = mac_slots(gib, available_mac_bytes())
         return backend, host, max(1, min(cores, 16)), slots
     if sys.platform != "linux":
         raise SystemExit("Use macOS on Apple Silicon or Linux on x86-64 or ARM64.")
@@ -100,9 +144,18 @@ def check_host(requested):
     flags = set(rows.get("flags", rows.get("features", "")).split())
     backend = select_backend(machine, flags, requested)
     libc, version = platform.libc_ver()
-    if backend != "neon" and (libc != "glibc" or tuple(map(int, version.split(".")[:2])) < (2, 35)):
+    if backend != "neon" and (
+        libc != "glibc" or tuple(map(int, version.split(".")[:2])) < (2, 35)
+    ):
         raise SystemExit("glibc >= 2.35 is required for the x86 vector math kernels.")
-    host = rows.get("model name", machine) + " " + " ".join(sorted(flags)) + " " + libc + version
+    host = (
+        rows.get("model name", machine)
+        + " "
+        + " ".join(sorted(flags))
+        + " "
+        + libc
+        + version
+    )
     return backend, host, *linux_defaults()
 
 
@@ -155,7 +208,11 @@ def build_engine(cache, backend, host, verify):
             check=True,
             env=env,
         )
-        subprocess.run(["cmake", "--build", work, "--target", "engine", "-j", "2"], check=True, env=env)
+        subprocess.run(
+            ["cmake", "--build", work, "--target", "engine", "-j", "2"],
+            check=True,
+            env=env,
+        )
         os.replace(Path(work) / ("engine" + suffix), lib)
     return lib
 
@@ -163,7 +220,14 @@ def build_engine(cache, backend, host, verify):
 def fingerprint(path):
     stat = path.stat()
     return "-".join(
-        str(x) for x in (stat.st_dev, stat.st_ino, stat.st_size, stat.st_ctime_ns, stat.st_mtime_ns)
+        str(x)
+        for x in (
+            stat.st_dev,
+            stat.st_ino,
+            stat.st_size,
+            stat.st_ctime_ns,
+            stat.st_mtime_ns,
+        )
     )
 
 
@@ -178,16 +242,24 @@ def verify_file(path, expected, cache):
         for chunk in iter(lambda: stream.read(4 * 1024 * 1024), b""):
             digest.update(chunk)
     if digest.hexdigest() != expected or before != fingerprint(path):
-        raise SystemExit(f"Checksum mismatch for {path}. Move it aside before retrying.")
+        raise SystemExit(
+            f"Checksum mismatch for {path}. Move it aside before retrying."
+        )
     stamp.write_text(before)
 
 
 def get_models(cache, local=None):
     folder = local if local else cache / "models" / REV
-    print(f"Powered by Neutrino, Fermion Research\nFermion Community License 1.1 — {LICENSE}", flush=True)
+    print(
+        f"Powered by Neutrino, Fermion Research\nFermion Community License 1.1 — {LICENSE}",
+        flush=True,
+    )
     # Read the license and provenance before the weights. All hashes are
     # packaged with the engine, independently of the model download.
-    expected = {line.split()[1]: line.split()[0] for line in (ROOT / "SHA256SUMS").read_text().splitlines()}
+    expected = {
+        line.split()[1]: line.split()[0]
+        for line in (ROOT / "SHA256SUMS").read_text().splitlines()
+    }
     for name in sorted(expected, key=lambda f: (f.endswith(".gguf"), f)):
         path = folder / name
         if not path.is_file():
@@ -214,27 +286,54 @@ def integer(lo, hi):
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--port", type=integer(1, 65535), default=3000)
-    cli.add_argument("--backend", choices=["auto", *BACKENDS], default="auto", help="CPU kernel selection")
-    cli.add_argument("--threads", type=integer(1, 16), help="override the automatic worker count")
+    cli.add_argument(
+        "--backend",
+        choices=["auto", *BACKENDS],
+        default="auto",
+        help="CPU kernel selection",
+    )
+    cli.add_argument(
+        "--threads", type=integer(1, 16), help="override the automatic worker count"
+    )
     cli.add_argument(
         "--slots",
-        type=integer(0, 40),
+        type=integer(0, 128 if sys.platform == "darwin" else 40),
         help="decoded expert cache budget, use 0 on low-memory machines",
     )
-    cli.add_argument("--no-draft", action="store_true", help="disable speculative decoding")
-    cli.add_argument("--model-dir", type=Path, help="use an existing local copy of the model repo")
+    cli.add_argument(
+        "--no-draft", action="store_true", help="disable speculative decoding"
+    )
+    cli.add_argument(
+        "--model-dir", type=Path, help="use an existing local copy of the model repo"
+    )
     mode = cli.add_mutually_exclusive_group()
     mode.add_argument("--prompt", help="answer a single question on stdout and exit")
-    mode.add_argument("--build-only", action="store_true", help="compile without fetching weights")
-    mode.add_argument("--build-verifier", action="store_true", help="build the offline test library")
-    cli.add_argument("--max-tokens", type=integer(1, 512), default=128, help="output limit for --prompt")
+    mode.add_argument(
+        "--build-only", action="store_true", help="compile without fetching weights"
+    )
+    mode.add_argument(
+        "--build-verifier", action="store_true", help="build the offline test library"
+    )
+    cli.add_argument(
+        "--max-tokens",
+        type=integer(1, 512),
+        default=128,
+        help="output limit for --prompt",
+    )
     args = cli.parse_args()
     backend, host, threads, slots = check_host(args.backend)
     threads = args.threads or threads
     slots = args.slots if args.slots is not None else slots
-    print(f"CPU backend: {backend} | Threads: {threads} | Cache slots: {slots}", file=sys.stderr)
+    print(
+        f"CPU backend: {backend} | Threads: {threads} | Cache slots: {slots}",
+        file=sys.stderr,
+    )
     cache = CACHE.expanduser().resolve()
-    os.environ.update(N2_THREADS=str(threads), N2_SLOTS=str(slots), N2_DRAFT="0" if args.no_draft else "4")
+    os.environ.update(
+        N2_THREADS=str(threads),
+        N2_SLOTS=str(slots),
+        N2_DRAFT="0" if args.no_draft else "4",
+    )
     with setup_lock(cache):
         lib = build_engine(cache, backend, host, args.build_verifier)
         if args.build_only or args.build_verifier:

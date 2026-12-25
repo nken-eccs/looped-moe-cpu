@@ -143,12 +143,60 @@ static void check_experts(int rate, int count) {
     }
 }
 
+#if defined(LOOPED_SME)
+static void check_sme() {
+    panels.reset(true);
+    if (!panels.supported) {
+        std::puts("SME unavailable. Keeping NEON.");
+        return;
+    }
+    for (int n : {16, 19, 32, 63, 64, 128}) {
+        for (int nb : {32, 72, 96, 144}) {
+            std::vector<Input> a(nb * n);
+            std::vector<Slab> w(4 * nb);
+            std::vector<float> ref(n * 21, -7.f), got(n * 21, -7.f);
+            for (auto &slab : w) {
+                for (auto &col : slab.w)
+                    for (int j = 0; j < 16; j++)
+                        ((int8_t *)&col)[j] = int(rng() % 256) - 128;
+                for (int i = 0; i < 4; i++)
+                    slab.d[i] = float(int(rng() % 2001) - 1000) / 813.f;
+            }
+            for (auto &v : a) {
+                float src[32];
+                for (auto &x : src)
+                    x = float(int(rng() % 8193) - 4096) / 863.f;
+                v.set(src);
+            }
+            for (int t = 0; t < 3; ++t)
+                panels.pack_inputs(a.data(), n, nb, t, 3);
+            for (int r = 0; r < 4; r++)
+                for (int t = 0; t < n / 16 * 16; t += 8)
+                    block<8>(w.data() + r * nb, a.data() + t, n, nb, ref.data() + 21 * t + 4 * r, 21, 4);
+            bool executed = panels.multiply(2, w.data(), nb, n, got.data(), 21);
+            if (!executed) {
+                check(std::all_of(got.begin(), got.end(), [](float x) { return x == -7.f; }),
+                      "non-512-bit SME fallback");
+                std::puts("SME streaming width differs from 512 bits. Keeping NEON.");
+                return;
+            }
+            check(!std::memcmp(got.data(), ref.data(), ref.size() * sizeof(float)),
+                  "SME vs NEON, strides and tails");
+        }
+    }
+    std::puts("PASS: 24 SME projection shapes, exact NEON results and untouched tails");
+}
+#endif
+
 int main() {
+#if defined(LOOPED_SME)
+    check_sme();
+#endif
     check_pack<32>();
     check_pack<64>();
     check_dense();
     for (int rate = 4; rate <= 8; rate++)
-        for (int count : {1, 3})
+        for (int count : {1, 2, 3})
             check_experts(rate, count);
     std::puts("PASS: activation packing, Q8 tails, signed extremes, Trellis rates 4-8 and cache reuse");
     return 0;
