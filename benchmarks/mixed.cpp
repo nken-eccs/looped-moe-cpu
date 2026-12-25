@@ -6,7 +6,9 @@
 #include <random>
 namespace fast {
 namespace prior {
+#define run_product prior_run_product
 #include "baseline.hpp"
+#undef run_product
 }
 } // namespace fast
 struct Matrix {
