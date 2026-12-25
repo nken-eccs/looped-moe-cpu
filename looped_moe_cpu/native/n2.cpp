@@ -13,6 +13,10 @@
 #include <cstdlib>
 #include <cstdio>
 #include "trellis.hpp"
+#if (defined(__APPLE__) && defined(LOOPED_NEON)) || defined(LOOPED_TEST_TEAM)
+#define N2_EXPERT_TEAM
+#include "expert_team.hpp"
+#endif
 
 namespace fast {
 #if defined(LOOPED_AVX512)
@@ -67,6 +71,10 @@ struct Bank {
     bool direct=false;
     int bonus=0;
     int tile=24;
+#ifdef N2_EXPERT_TEAM
+    ExpertTeam helpers;
+    int bucket=0;
+#endif
     alignas(64) std::atomic<int> ticket{0};
     ~Bank() { if(arena) munmap(arena,bytes); }
     void init(int slots){
@@ -96,6 +104,10 @@ struct Bank {
                 bytes=length;
             }
         }
+#ifdef N2_EXPERT_TEAM
+        auto env = std::getenv("N2_HELPERS");
+        helpers.reset(slots >= 0 && env ? std::clamp(std::atoi(env), 0, 6) : 0);
+#endif
         enabled=slots>=0;
         trace=getenv("N2_PROFILE");
 #if defined(LOOPED_AVX512)
@@ -337,9 +349,63 @@ static void product(const uint32_t *words,int rate,int nt,const float *scale,int
 #else
 #include "slim_experts.hpp"
 #endif
+
+// Each work item owns one aligned row range across all tokens routed to
+// this expert. A cache fill writes only the same range of its own slot.
+struct ExpertRows {
+    const int32_t *index;
+    const uint32_t *data;
+    const float *scale;
+    int nt, tile, per, total;
+
+    void drain(int job = -1) const {
+        if (job < 0)
+            job = bank.ticket.fetch_add(1, std::memory_order_relaxed);
+#if defined(LOOPED_AVX512)
+        bool streamed = false;
+#endif
+        for (; job < total; job = bank.ticket.fetch_add(1, std::memory_order_relaxed)) {
+            int i = job / per;
+            int first = 16 * tile * (job % per), last = first + tile * 16;
+            int e = bank.active[i];
+            const auto &w = bank.task[e];
+            auto idx = index + 2 * e;
+            auto words = data + idx[0];
+            auto sc = scale + e * D;
+            const int mode = w.stored && !w.fill ? 0 : bank.direct ? 2 : 1;
+
+            GGML_ASSERT(idx[1] >= 4 && idx[1] <= 8);
+#define CALL(M) (w.count == 1 ? product<M, true> : product<M, false>)(words, idx[1], nt, sc, first, last, w)
+            if (mode == 0)
+                CALL(0);
+#if defined(LOOPED_AVX512)
+            else if (mode == 1)
+                CALL(1);
+#endif
+            else
+                CALL(2);
+#undef CALL
+#if defined(LOOPED_AVX512)
+            streamed |= w.fill;
+#endif
+        }
+#if defined(LOOPED_AVX512)
+        if (streamed)
+            _mm_sfence();
+#endif
+    }
+};
 } // namespace fast
 
 // Opt-in for the single-context, serialized inference server only.
+#ifdef N2_EXPERT_TEAM
+extern "C" int n2_team_status() {
+    int status = 0;
+    for (int i = 0; i < 3; ++i)
+        status |= int(fast::bank.helpers.mode[i]) << (2 * i);
+    return status;
+}
+#endif
 extern "C" void n2_setup(int slots) { fast::bank.init(slots); }
 bool n2_experts(const ggml_compute_params *p,ggml_tensor *dst) {
     using namespace fast;
@@ -366,6 +432,16 @@ bool n2_experts(const ggml_compute_params *p,ggml_tensor *dst) {
             w.list[w.count++]={inputs+groups*(t*nb+(nb==1?0:u)),(float*)((char*)dst->data+t*dst->nb[2]+u*dst->nb[1])};
         }
         bank.plan(data->data,cols,tokens,raw);
+#ifdef N2_EXPERT_TEAM
+        if (bank.helpers.enabled()) {
+            int misses = 0;
+            for (int i = 0; i < bank.nactive; ++i) {
+                const auto &w = bank.task[bank.active[i]];
+                misses += !w.stored || w.fill;
+            }
+            bank.bucket = tokens > 5 ? 0 : misses * 4 >= bank.nactive ? 1 : 2;
+        }
+#endif
         bank.ticket.store(p->nth,std::memory_order_relaxed);
         if(bank.direct)oldbook.prepare(raw);
     }
@@ -378,38 +454,43 @@ bool n2_experts(const ggml_compute_params *p,ggml_tensor *dst) {
     ggml_barrier(p->threadpool);
     // Every task owns whole output rows. Neither the order of the
     // accumulations nor the number of active experts is changed.
-    bool streamed=false;
     int tile=bank.tile;
 #if defined(LOOPED_NEON)
     // Subdivide the last expensive expert across the full performance cluster.
     if (tile == 24 && bank.cap && tokens <= 5)
         tile = p->nth <= 6 ? 12 : p->nth <= 12 ? 6 : 4;
 #endif
-    int groupsPerExpert=(D/16)/tile;
-    int total=bank.nactive*groupsPerExpert;
-    for(int job=p->ith;job<total;job=bank.ticket.fetch_add(1,std::memory_order_relaxed)){
-        int i=job/groupsPerExpert;
-        int first=16*tile*(job%groupsPerExpert), last=first+tile*16;
-        int e=bank.active[i];
-        const auto &w=bank.task[e];
-        auto idx=(const int32_t*)index->data+2*e;
-        auto words=(const uint32_t*)data->data+idx[0];
-        auto sc=(const float*)scale->data+e*D;
-        const int mode=w.stored&&!w.fill?0:bank.direct?2:1;
-        streamed|=w.fill;
-        GGML_ASSERT(idx[1]>=4&&idx[1]<=8);
-        #define CALL(M) (w.count==1?product<M,true>:product<M,false>)(words,idx[1],nt,sc,first,last,w)
-        if(mode==0) CALL(0);
-#if defined(LOOPED_AVX512)
-        else if(mode==1) CALL(1);
-#endif
-        else CALL(2);
-        #undef CALL
+#ifdef N2_EXPERT_TEAM
+    auto &team = bank.helpers;
+    if (team.enabled()) {
+        const int bucket = bank.bucket;
+        const auto mode = team.mode[bucket];
+        if (mode == ExpertTeam::Shared || (mode == ExpertTeam::Unknown && tokens <= 32)) {
+            auto run = [&](bool shared) {
+                // Smaller chunks let slower cores leave the queue early.
+                const int size = shared ? 6 : tile;
+                const int per = (D/16)/size;
+                const ExpertRows rows{(const int32_t *)index->data, (const uint32_t *)data->data,
+                                      (const float *)scale->data, nt, size, per, bank.nactive*per};
+                if (shared && !p->ith)
+                    team.publish(rows);
+                rows.drain(p->ith);
+                if (shared && !p->ith)
+                    team.finish();
+            };
+            if (mode == ExpertTeam::Shared)
+                run(true);
+            else
+                team.calibrate(bucket, p->ith, (float *)dst->data, size_t(tokens)*used*D*sizeof(float), run,
+                               [&]{ bank.ticket.store(p->nth, std::memory_order_relaxed); },
+                               [&]{ ggml_barrier(p->threadpool); });
+            return true;
+        }
     }
-#if defined(LOOPED_AVX512)
-    if(streamed)_mm_sfence();
-#else
-    (void)streamed;
 #endif
+    const int per = (D / 16) / tile;
+    const ExpertRows rows{(const int32_t *)index->data, (const uint32_t *)data->data,
+                          (const float *)scale->data, nt, tile, per, bank.nactive * per};
+    rows.drain(p->ith);
     return true;
 }

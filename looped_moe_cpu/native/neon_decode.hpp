@@ -14,23 +14,15 @@ inline I neon_codes(const uint32_t *base, const uint32_t *previous) {
             bits |= uint64_t(hi[lane]) << 32;
         return oldbook.entry[uint16_t(bits >> shift)];
     };
-#if defined(TEST_PAIR)
-    auto two = [&](int lane) {
-        uint64_t v = uint32_t(lookup(lane)) | (uint64_t(lookup(lane+1)) << 32);
-        asm("" : "+r"(v));
-        return v;
-    };
-    return vreinterpretq_s8_u64(uint64x2_t{two(0), two(2)});
-#else
     return vreinterpretq_s8_s32(int32x4_t{lookup(0), lookup(1), lookup(2), lookup(3)});
-#endif
 }
 
 // Load a full activation vector once per four consecutive states. Keep
 // each partial dot in integer lanes until all 64 weights have contributed.
 template <int Rate, int Phase, bool Fill, size_t... J>
 inline __attribute__((always_inline)) lanes::Vec neon_one(const uint32_t *base, const uint32_t *previous,
-                                      const n2::Activation &a, I *dest, std::index_sequence<J...>) {
+                                                          const n2::Activation &a, I *dest,
+                                                          std::index_sequence<J...>) {
     int32x4_t low = vdupq_n_s32(0), high = low;
     auto part = [&](auto index) {
         constexpr int j = decltype(index)::value;
@@ -46,18 +38,20 @@ inline __attribute__((always_inline)) lanes::Vec neon_one(const uint32_t *base, 
 }
 
 template <int Rate, bool Fill>
-static void neon_single(const uint32_t *words, int nt, const float *scale, int first, int last, const Work &w) {
+static void neon_single(const uint32_t *words, int nt, const float *scale, int first, int last,
+                        const Work &w) {
     constexpr int nw = (144 * Rate + 31) / 32;
     for (int r = first; r < last; r += 4) {
         auto sum = vdupq_n_f32(0.f);
         auto tile = words + (r / 32) * nt * nw * 32 + r % 32;
-        for (int j = 0; j < nt; ++j, tile += nw * 32) {
+        for (int j = 0; j < nt; ++j) {
+            const auto block = tile + j * nw * 32;
 #pragma clang loop unroll(disable)
             for (int b = 0; b < 9; ++b) {
                 const int start = (Rate & 1) + b * Rate, word = start / 2;
                 const int g = 9 * j + b;
                 const auto &a = w.list[0].input[g];
-                auto src = tile + word * 32, prev = tile + (word ? word - 1 : nw - 1) * 32;
+                auto src = block + word * 32, prev = block + (word ? word - 1 : nw - 1) * 32;
                 I *cache = Fill ? w.stored + (size_t(r / 4) * 9 * nt + g) * 16 : nullptr;
                 auto seq = std::make_index_sequence<16>{};
                 auto dot = (start & 1) ? neon_one<Rate, 16, Fill>(src, prev, a, cache, seq)
@@ -71,8 +65,7 @@ static void neon_single(const uint32_t *words, int nt, const float *scale, int f
 
 // On a hit the input is shared across two independent sets of four rows.
 // The layout is unchanged, including for entries filled during prefill.
-template <int N>
-static void neon_cached(int nt, const float *scale, int first, int last, const Work &w) {
+template <int N> static void neon_cached(int nt, const float *scale, int first, int last, const Work &w) {
     const int groups = nt * 9;
     for (int r = first; r < last; r += 8) {
         const auto src = w.stored + (r / 4) * groups * 16;
